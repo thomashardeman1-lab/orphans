@@ -1,0 +1,3 @@
+Hier komen de eigen opnames voor editie 4.
+Zet een bestand in deze map en vul de naam in bij edities/04/opnames.js.
+Zolang er geen opname is, maakt de computer een tijdelijke klank.

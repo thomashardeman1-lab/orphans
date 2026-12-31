@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orphans, editie 4: handeling</title>
+  <link rel="stylesheet" href="../style.css">
+</head>
+
+<body class="editie editie-04">
+
+  <canvas role="img" tabindex="0" aria-label="Het opschrift Vigor in zware pixelletters. Trek een letter uit en laat los, of houd de spatiebalk in, om hem te laten klinken."></canvas>
+  <p>Trek een letter ver uit en laat los</p>
+
+  <script src="04/letters.js"></script>
+  <script src="04/opnames.js"></script>
+  <script src="04/klank.js"></script>
+  <script>
+    /* ---------- KNOPPEN OM AAN TE DRAAIEN ---------- */
+    const WOORD   = "VIGOR";
+    const RIJEN   = { liggend: [[0, 1, 2], [3, 4]], staand: [[0, 1], [2, 3], [4]] };   // welke letters naast elkaar staan
+    const BLOKKEN = 92;     // hoeveel blokjes er op de korte kant passen: minder = grover
+    const REK     = 2.2;    // hoe ver de letter meerekt met je hand
+    const BEREIK  = .42;    // hoe ver je moet trekken voor volle spanning, als deel van het scherm
+
+    const $ = (s) => document.querySelector(s);
+    const klem = (x, laag, hoog) => Math.min(hoog, Math.max(laag, x));
+    const som = (r) => r.reduce((a, b) => a + b, 0);
+    const doek = $("canvas"), D = doek.getContext("2d", { willReadFrequently: true });
+    const rustig = matchMedia("(prefers-reduced-motion: reduce)");
+
+    // Een maat die naar een nieuwe waarde springt: snel weg, zacht aankomen. 1 = rust
+    class Maat {
+      constructor() { this.van = this.doel = 1; this.t = 0; this.duur = .01; }
+      zet(w) { this.van = this.doel = w; }
+      naar(w, t, duur) { this.van = this.nu; this.doel = w; this.t = t; this.duur = rustig.matches ? .001 : duur; }
+      get nu() { const p = Klank.ctx ? klem((Klank.nu - this.t) / this.duur, 0, 1) : 1; return this.van + (this.doel - this.van) * (1 - (1 - p) ** 3); }
+    }
+
+    /* ---------- 1. DE LETTER ALS PARTITUUR ---------- */
+    function zet(c, l, x, y, b, h) {
+      c.save(); c.translate(x, y); c.scale(b / l.breed, h / 338); c.fill(l.vorm, "evenodd"); c.restore();
+    }
+
+    // Snij de letter in 8 kolommen. Elk stuk verf is een toon: hoog in de letter = hoge toon
+    function lees(l) {
+      const H = 48, k = Object.assign(document.createElement("canvas"), { width: 8, height: H }).getContext("2d");
+      zet(k, l, 0, 0, 8, H);
+      const beeld = k.getImageData(0, 0, 8, H).data;
+      return Array.from({ length: 8 }, (_, x) => {
+        const stukken = []; let begin = -1;
+        for (let y = 0; y <= H; y++) {
+          const verf = y < H && beeld[(y * 8 + x) * 4 + 3] > 120;
+          if (verf && begin < 0) begin = y;
+          if (!verf && begin >= 0) { if (y - begin > 3) stukken.push({ hoog: 1 - (begin + y) / 2 / H, dik: (y - begin) / H }); begin = -1; }
+        }
+        return stukken;
+      });
+    }
+
+    const L = [...WOORD].map((naam) => { const l = { ...LETTERS[naam], breedte: new Maat(), wit: 0 }; l.vorm = new Path2D(l.pad); l.kolommen = lees(l); return l; });
+
+    function speel(i, kolom, sterk, t) {
+      const l = L[i], v = vakken[i];
+      for (const s of l.kolommen[kolom]) Klank.toon(l.soort, s.hoog, s.dik, sterk, (v.x + v.b / 2) / doek.width * 2 - 1, t, l.veer.octaaf);
+    }
+
+    /* ---------- 2. TEKENEN ---------- */
+    let rijen = [], hoogte = [], vakken = [];
+    const rijVan = (i) => rijen.findIndex((r) => r.includes(i));
+    const gewicht = (i) => Math.max(.08, L[i].breedte.nu) * (.45 + L[i].breed / 450);
+
+    const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    const tint = KLEUREN.map(rgb);
+    let kleurNr = 0, kleur = [...tint[0]];
+
+    function teken() {
+      const B = doek.width, H = doek.height, h = hoogte.map((m) => Math.max(.12, m.nu)); let y = 1;
+      D.clearRect(0, 0, B, H);
+      rijen.forEach((rij, r) => {
+        const rh = (H - 1 - rijen.length) * h[r] / som(h), g = rij.map(gewicht); let x = 1;
+        rij.forEach((i, k) => { const b = (B - 1 - rij.length) * g[k] / som(g); vakken[i] = { x, y, b, h: rh }; // op hele blokjes, zodat letters elkaar nooit raken
+          const x0 = Math.round(x), y0 = Math.round(y); zet(D, L[i], x0, y0, Math.round(x + b) - x0, Math.round(y + rh) - y0); x += b + 1; });
+        y += rh + 1;
+      });
+      const beeld = D.getImageData(0, 0, B, H), d = beeld.data;
+      for (let p = 0; p < d.length; p += 4) { const verf = d[p + 3] > 115; for (let k = 0; k < 3; k++) d[p + k] = verf ? 0 : kleur[k]; d[p + 3] = verf ? 254 : 255; }
+      // Wit = spanning: de letter loopt van links naar rechts vol
+      L.forEach((l, i) => {
+        if (l.wit <= 0) return;
+        const v = vakken[i], x1 = Math.min(B, v.x + v.b * Math.round(l.wit * 8) / 8);
+        for (let py = Math.floor(v.y); py < v.y + v.h && py < H; py++) for (let px = Math.floor(v.x); px < x1; px++) { const p = (py * B + px) * 4; if (d[p + 3] === 254) d[p] = d[p + 1] = d[p + 2] = 255; }
+      });
+      for (let p = 3; p < d.length; p += 4) d[p] = 255;
+      D.putImageData(beeld, 0, 0);
+    }
+
+    function maat() {
+      const b = doek.clientWidth, h = doek.clientHeight; if (!b || !h) return;
+      const blok = Math.max(3, Math.min(b, h) / BLOKKEN);
+      doek.width = Math.round(b / blok); doek.height = Math.round(h / blok);
+      const nieuw = b > h ? RIJEN.liggend : RIJEN.staand;
+      if (nieuw !== rijen) { rijen = nieuw; hoogte = rijen.map(() => new Maat()); }
+      teken();
+    }
+
+    /* ---------- 3. TREKKEN ---------- */
+    // greep = waar je de letter vastnam en hoe groot hij toen was
+    let vast = -1, greep = null, hand = null, spanning = 0, toetsenbord = false;
+
+    // De letter volgt je hand: opzij trekken maakt hem breder, op of neer trekken maakt zijn rij hoger.
+    // Ga je terug naar waar je begon, dan ontspant hij weer.
+    function rek(dt) {
+      if (toetsenbord) hand = { x: Math.min(greep.x + BEREIK, hand.x + dt * .3), y: Math.min(greep.y + BEREIK * .6, hand.y + dt * .18) };
+      const dx = Math.abs(hand.x - greep.x), dy = Math.abs(hand.y - greep.y);
+      spanning = klem(Math.hypot(dx, dy) / BEREIK, 0, 1);
+      const r = rijVan(vast), rij = rijen[r], breed = doek.width - 1 - rij.length, hoog = doek.height - 1 - rijen.length;
+      // Hoe verder, hoe stugger: zo blijft er altijd een streepje over van de andere letters
+      const stug = (nu, erbij, max) => nu + (max - nu) * (1 - Math.exp(-erbij / Math.max(1, max - nu)));
+      if (rij.length > 1) {
+        const w = stug(greep.b, dx * doek.width * REK, breed * .93), rest = som(rij.filter((k) => k !== vast).map(gewicht));
+        L[vast].breedte.zet(rest * w / (breed - w) / (.45 + L[vast].breed / 450));
+      }
+      const h = stug(greep.h, dy * doek.height * REK + (rij.length === 1 ? dx * doek.height * REK * .6 : 0), hoog * .85), rest = som(hoogte.filter((_, k) => k !== r).map((m) => Math.max(.12, m.nu)));
+      hoogte[r].zet(rest * h / (hoog - h));
+      L[vast].wit = spanning;
+      Klank.span(L[vast], spanning);
+    }
+
+    /* ---------- 4. TERUGBOTSEN ---------- */
+    // Elke losgelaten letter krijgt een eigen reeks botsingen. Meerdere reeksen lopen door elkaar.
+    let reeksen = [], rooster = [], loopt = false, laatsteTijd = 0, vorig = null, rustOp = 0;
+
+    function laatLos() {
+      const i = vast, l = L[i]; vast = -1; hand = null; toetsenbord = false; doek.classList.remove("vast");
+      if (i < 0) return;
+      Klank.schiet(l, spanning);
+      const kracht = .25 + spanning * .75;
+      reeksen.push({ i, b: 0, t: Klank.nu + .03, wacht: l.veer.wacht * (.55 + spanning * .6), kracht, keer: Math.round(3 + (l.veer.keer - 3) * spanning),
+        breed: klem(l.breedte.nu, 1.3, 9), hoog: klem(hoogte[rijVan(i)].nu, 1.1, 4) });
+    }
+
+    // Zet de botsingen die eraan komen klaar, een fractie op voorhand
+    function plan(nu) {
+      for (const r of reeksen) while (r.b < r.keer && r.t < nu + .1) {
+        const uit = r.b % 2 === 1, laatst = r.b === r.keer - 1, buur = (r.i + 1 + r.b / 2) % L.length;
+        // Samenklappen raakt een buur, uitslaan laat de letter zelf klinken
+        Klank.slag(r.t, uit ? r.kracht * .25 : .1 + r.kracht * .65);
+        const wie = uit ? r.i : buur, kolom = Math.floor(r.b / 2) % 4;
+        speel(wie, kolom, .25 + r.kracht * .75, r.t); speel(wie, 7 - kolom, .25 + r.kracht * .75, r.t + (uit ? .03 : 0));
+        rooster.push({ t: r.t, r, b: r.b, uit, laatst, buur, kracht: r.kracht, duur: Math.min(r.wacht * .85, .26) });
+        r.t += r.wacht; r.wacht = Math.max(.065, r.wacht * l0(r).demping); r.kracht *= l0(r).demping; r.b++;
+      }
+      reeksen = reeksen.filter((r) => r.b < r.keer);
+    }
+    const l0 = (r) => L[r.i].veer;
+
+    function bots(e) {
+      const { r, kracht: k, t, duur } = e, l = L[r.i];
+      l.wit = 0;                                                  // geen geflikker: wit hoort enkel bij spanning
+      if (e.b === 0) { kleurNr = (kleurNr + 1) % tint.length; kleur = [...tint[kleurNr]]; }
+      if (r.i !== vast) l.breedte.naar(e.laatst ? 1 : e.uit ? 1 + (r.breed - 1) * k * .8 : 1 - k * .75, t, duur);
+      const rij = rijVan(r.i);
+      if (vast < 0 || rijVan(vast) !== rij) hoogte[rij].naar(e.laatst ? 1 : e.uit ? 1 + (r.hoog - 1) * k * .8 : 1 - k * .45, t, duur);
+      // De geraakte buur springt even op
+      if (!e.uit && e.buur !== vast && e.buur !== r.i) L[e.buur].breedte.naar(e.laatst ? 1 : 1 + k * 1.3, t, duur);
+      const vorige = (e.buur + L.length - 1) % L.length;
+      if (e.uit || vorige === r.i) return;
+      if (vorige !== vast && !reeksen.some((q) => q.i === vorige)) L[vorige].breedte.naar(1, t, duur);
+    }
+
+    function beeldje() {
+      if (!loopt) return;
+      const nu = Klank.nu, dt = klem(nu - laatsteTijd, .001, .1); laatsteTijd = nu;
+      plan(nu);
+      rooster.sort((a, b) => a.t - b.t);
+      while (rooster.length && rooster[0].t <= nu) { bots(rooster.shift()); rustOp = nu + .4; }
+      if (vast >= 0) { rek(dt); rustOp = nu + .4; }
+      teken();
+      // Hoe meer er beweegt, hoe helderder het klinkt
+      if (vorig) Klank.beweeg(klem(som(vakken.map((v, i) => Math.abs(v.b - vorig[i].b) / doek.width + Math.abs(v.h - vorig[i].h) / doek.height)) / dt / 5 + (vast >= 0 ? spanning * .35 : 0), 0, 1));
+      vorig = [...vakken];
+      if (vast < 0 && !reeksen.length && !rooster.length && nu > rustOp) {
+        // Uitgebotst: alles weer op zijn plaats, en stilte
+        const scheef = [...L.map((l) => l.breedte), ...hoogte].filter((m) => Math.abs(m.nu - 1) > .01);
+        if (scheef.length) { scheef.forEach((m) => { if (m.doel !== 1) m.naar(1, nu, .3); }); }
+        else { loopt = false; Klank.open(false); return; }
+      }
+      requestAnimationFrame(beeldje);
+    }
+
+    function neem(i, p) {
+      vast = i; hand = { ...p }; greep = { ...p, b: vakken[i].b, h: vakken[i].h }; spanning = 0; $("p").hidden = true;
+      reeksen = reeksen.filter((r) => r.i !== i); rooster = rooster.filter((e) => e.r.i !== i);   // een letter die je vangt, stopt met botsen
+      rustOp = Klank.nu + .4;
+      if (!loopt) { loopt = true; vorig = null; laatsteTijd = Klank.nu; Klank.open(true); requestAnimationFrame(beeldje); }
+    }
+
+    /* ---------- 5. MUIS, VINGER EN TOETSENBORD ---------- */
+    let druk = false;
+    const plek = (e) => { const r = doek.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }; };
+    function letterOp({ x, y }) {
+      const px = x * doek.width, py = y * doek.height; let beste = 0, ver = 1e9;
+      vakken.forEach((v, i) => { const a = Math.max(v.x - px, 0, px - v.x - v.b) + Math.max(v.y - py, 0, py - v.y - v.h); if (a < ver) { ver = a; beste = i; } });
+      return beste;
+    }
+    // Geluid mag pas na een klik. Op een telefoon komt die toelating pas als je de eerste keer loslaat.
+    async function metGeluid(doe) { Klank.start(); if (!Klank.klaar) await Klank.ctx.resume(); if (Klank.klaar) doe(); }
+
+    doek.addEventListener("pointerdown", (e) => {
+      if (e.button || druk) return;
+      doek.setPointerCapture(e.pointerId); doek.classList.add("vast"); druk = true;
+      const p = plek(e); metGeluid(() => { if (druk) neem(letterOp(p), p); });
+    });
+    doek.addEventListener("pointermove", (e) => { if (druk && vast >= 0) hand = plek(e); });
+    const op = () => { druk = false; laatLos(); };
+    doek.addEventListener("pointerup", () => { Klank.start(); op(); });
+    doek.addEventListener("pointercancel", op);
+    doek.addEventListener("contextmenu", (e) => e.preventDefault());
+    addEventListener("blur", op);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden || !loopt) return;
+      op(); reeksen = []; rooster = []; loopt = false; Klank.open(false); [...L.map((l) => l.breedte), ...hoogte].forEach((m) => m.zet(1)); L.forEach((l) => { l.wit = 0; }); teken();
+    });
+
+    // Spatiebalk inhouden = spannen, loslaten = botsen. Telkens de volgende letter
+    let toets = -1;
+    doek.addEventListener("keydown", (e) => {
+      if (e.key !== " ") return; e.preventDefault(); if (e.repeat || druk) return; druk = true;
+      metGeluid(() => { if (!druk) return; toets = (toets + 1) % L.length; const v = vakken[toets]; neem(toets, { x: v.x / doek.width, y: v.y / doek.height }); toetsenbord = true; });
+    });
+    doek.addEventListener("keyup", (e) => { if (e.key === " ") op(); });
+
+    new ResizeObserver(maat).observe(doek); maat();
+  </script>
+</body>
+</html>

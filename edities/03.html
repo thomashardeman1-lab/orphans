@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orphans, editie 3: schermen</title>
+  <link rel="stylesheet" href="../style.css">
+</head>
+
+<body class="editie editie-03">
+
+  <main>
+    <canvas id="toen" role="img"></canvas>   <!-- het frisse opschrift, enkel op de laptop -->
+    <canvas id="nu"></canvas>                <!-- de verweerde muur -->
+    <canvas id="val"></canvas>               <!-- brokken die naar beneden vallen -->
+    <p id="laden" class="nu">De muur wordt geladen</p>
+    <button id="beweeg" class="nu" type="button" hidden>Beweeg met je gsm</button>
+  </main>
+  <footer>
+    <span class="toen" id="wat"></span>
+    <span class="nu" id="waar"></span>
+    <button class="toen" id="koppel" type="button">Verbind je telefoon</button>
+    <time></time>
+  </footer>
+
+  <!-- Laptop: het kaartje met de code om te scannen -->
+  <div id="kaart" class="toen" hidden>
+    <div id="code"></div>
+    <p id="uitleg"></p>
+    <p>Geen telefoon bij de hand? <a href="03-naast-elkaar.html">Bekijk ze naast elkaar</a>.</p>
+  </div>
+
+  <script src="03/opschriften.js"></script>
+  <script src="03/muur.js"></script>
+  <script src="03/verbinding.js"></script>
+  <script>
+  {
+    /*
+      HOE HET WERKT
+
+      Er is één muur, en twee momenten.
+
+      1. De klok kiest het opschrift: elke minuut het volgende, op beide schermen tegelijk.
+      2. LAPTOP (vanaf 900 px) = toen. Het opschrift vult het hele scherm, fris in zijn eigen kleuren.
+      3. TELEFOON (onder 900 px) = nu. Een venster op een klein stuk van die muur zoals ze er nu bij ligt.
+         De muur is opgebouwd uit foto's van echte muren, zie muur.js.
+      4. ZE REAGEREN OP ELKAAR
+         - Beweeg met je gsm (of veeg): je kijkt langs de muur. Het venster op de laptop beweegt mee.
+         - Muis op de laptop: het venster gaat mee, en de telefoon kijkt daar.
+         - Tikken of klikken: er valt een tegel, wat verf of een brok pleister af, op beide schermen.
+      5. Vanzelf brokkelt er in de loop van de minuut ook wat af.
+
+      Eenheden: de muur is altijd 1000 hoog en 1000 x (verhouding van de laptop) breed.
+      Testen: ?minuut=2 zet het opschrift vast, &seconde=50 zet ook de seconde vast.
+    */
+    const VENSTER = 420;          // hoeveel van de 1000 hoogte de telefoon ziet: kleiner = dichterbij
+    const RAND = 14;              // ruimte tussen de letters en de rand van het scherm
+    const GEVOELIG = { x: 30, y: 24 };   // hoeveel muur je opschuift per graad dat je de gsm draait
+
+    const $ = (s) => document.querySelector(s);
+    const vlak = $("main"), doekToen = $("#toen"), doekNu = $("#nu"), doekVal = $("#val");
+    const penToen = doekToen.getContext("2d"), penVal = doekVal.getContext("2d");
+    const muur = maakMuur(doekNu);
+    const smal = matchMedia("(max-width: 899.98px)"), rustig = matchMedia("(prefers-reduced-motion: reduce)");
+    const vast = new URLSearchParams(location.search);
+
+    let breed, hoog, pr = 1, fijn = 1;  // het scherm, en hoe fijn de muur berekend wordt
+    let wijd = 1.6;                     // verhouding van de muur: die van de laptop
+    let minuut = -1, opschrift, letters, afstand, vuil = true;
+    let doel = { x: .5, y: .5 };        // waar het venster naartoe gaat, van 0 tot 1
+    const hier = { x: .5, y: .5 };      // waar de telefoon nu echt kijkt
+    const kantel = { x: 0, y: 0 };
+    let tikken = [], gezien = new Set(), brokken = [], vanzelf = [];
+    let getekend = false, telefoons = [], muistijd = -1e9, beurt = 0; const gehoord = new Map();
+
+    const klok = () => ({
+      minuut: vast.has("minuut") ? +vast.get("minuut") : Math.floor(Date.now() / 60000),
+      seconde: vast.has("seconde") ? +vast.get("seconde") : (Date.now() / 1000) % 60,
+    });
+
+    // Toeval dat elke keer hetzelfde uitkomt: zelfde minuut = zelfde muur op elk scherm
+    let zaad = 1;
+    const toeval = () => { zaad = (zaad * 16807) % 2147483647; return zaad / 2147483647; };
+
+    /* ---------- DE LETTERS ---------- */
+
+    // Elke regel even breed, en alle regels samen precies zo hoog als de muur: het scherm is altijd vol
+    function zet(o) {
+      const delen = [], B = 1000 * wijd - RAND * 2, H = 1000 - RAND * 2;
+      const regels = o.regels.map((regel) => {
+        const rij = [];
+        let x = 0;
+        for (const [woord, maat = 1] of regel) {
+          for (const l of woord) {
+            const [b, ...vormen] = o.letters[l];
+            rij.push({ x, zak: o.hoog * (1 - maat), maat, vormen });
+            x += (b + o.tussen) * maat;
+          }
+          x += o.tussen * 2;
+        }
+        return { rij, s: B / (x - o.tussen * 3) };
+      });
+      const lucht = 18 * (regels.length - 1);
+      const rek = (H - lucht) / regels.reduce((t, r) => t + o.hoog * r.s, 0);     // uitrekken tot de hoogte klopt
+      let y = RAND;
+      for (const { rij, s } of regels) {
+        for (const d of rij) delen.push({ x: RAND + d.x * s, y: y + d.zak * s * rek, sx: d.maat * s, sy: d.maat * s * rek, vormen: d.vormen });
+        y += o.hoog * s * rek + 18;
+      }
+      // Zet elke vorm meteen op zijn plaats
+      return delen.flatMap((d) => d.vormen.map((v) => { const p = new Path2D(); p.addPath(new Path2D(v), new DOMMatrix([d.sx, 0, 0, d.sy, d.x, d.y])); return p; }));
+    }
+
+    // Toen: vlakke, frisse kleuren
+    function tekenToen() {
+      const [grond, letter, rand] = opschrift.toen, p = penToen;
+      p.setTransform(doekToen.width / (1000 * wijd), 0, 0, doekToen.height / 1000, 0, 0);
+      p.fillStyle = grond; p.fillRect(0, 0, 1000 * wijd, 1000);
+      const lijn = (dik, kleur) => { p.lineWidth = dik; p.strokeStyle = kleur; p.lineJoin = "miter"; p.miterLimit = 3; for (const v of letters) p.stroke(v); };
+      if (opschrift.materiaal === "baksteen") lijn(24, rand);
+      if (opschrift.materiaal === "tableau") { lijn(33, rand); lijn(27, grond); }
+      p.fillStyle = letter;
+      for (const v of letters) p.fill(v, "evenodd");
+    }
+
+    // Dezelfde letters, omgerekend tot een afstandskaart voor de muur van nu
+    const FIJN = .8;
+    function maakKaart() {
+      const c = document.createElement("canvas"); c.width = Math.round(1000 * wijd * FIJN); c.height = 1000 * FIJN;
+      const p = c.getContext("2d", { willReadFrequently: true });
+      p.scale(c.width / (1000 * wijd), FIJN);
+      for (const v of letters) p.fill(v, "evenodd");
+      afstand = { b: c.width, h: c.height, kaart: afstandskaart(p, c.width, c.height, FIJN) };
+      muur.letters(afstand.kaart, c.width, c.height);
+    }
+
+    /* ---------- AFBROKKELEN ---------- */
+
+    // Een kaart van wat er al af is. Wit = weg.
+    const schade = document.createElement("canvas"), penSchade = schade.getContext("2d");
+    schade.height = 1000;
+
+    // Er valt iets af op plek x, y van de muur. val = false: het lag er al af toen je aankwam.
+    function breek(x, y, val = true) {
+      const sleutel = Math.round(x) + "," + Math.round(y);
+      if (gezien.has(sleutel)) return;
+      gezien.add(sleutel);
+      zaad = Math.round(x) * 7919 + Math.round(y) * 104729 + 1;
+      for (let i = 0; i < 3; i++) toeval();
+      penSchade.setTransform(schade.width / (1000 * wijd), 0, 0, 1, 0, 0);
+      const maat = TEGELMAAT[opschrift.materiaal], nieuw = [];
+      const gat = (v, px, py, zacht) => {
+        penSchade.beginPath(); v.forEach((q, i) => penSchade[i ? "lineTo" : "moveTo"](px + q[0], py + q[1])); penSchade.closePath();
+        if (zacht) { penSchade.lineJoin = "round"; for (const [dik, a] of [[12, .14], [8, .16], [4, .22]]) { penSchade.lineWidth = dik; penSchade.strokeStyle = `rgba(255,255,255,${a})`; penSchade.stroke(); } }
+        penSchade.fillStyle = "#fff"; penSchade.fill();
+      };
+      if (maat) {
+        // Tegels komen er per stuk af: die onder je vinger, soms met een buur. Soms blijft er een hoek hangen.
+        const kol = Math.floor(x / maat), rij = Math.floor(y / maat);
+        const kies = [[0, 0]]; if (maat < 80) for (const d of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (toeval() < .3) kies.push(d);
+        for (const [a, b] of kies) {
+          const id = `t${kol + a},${rij + b}`;
+          if (gezien.has(id)) continue;
+          gezien.add(id);
+          const mx = (kol + a + .5) * maat, my = (rij + b + .5) * maat;
+          let vorm = breuk(maat - 2.4);
+          if (toeval() < .6) vorm.splice(Math.floor(toeval() * 3), 1);
+          for (const v of vorm) { gat(v, mx, my); nieuw.push({ x: mx, y: my, vorm: v, dik: 4 }); }
+        }
+      } else {
+        // Verf en pleister: enkele grillige schilfers naast elkaar
+        const straal = opschrift.materiaal === "relief" ? 30 : 34, aantal = 3 + Math.floor(toeval() * 3);
+        for (let i = 0; i < aantal; i++) {
+          const h = toeval() * 6.283, d = i ? straal * (.5 + toeval() * .5) : 0, px = x + Math.cos(h) * d * 1.2, py = y + Math.sin(h) * d;
+          const v = schilfer(straal * (.45 + toeval() * .45));
+          gat(v, px, py, true);
+          nieuw.push({ x: px, y: py, vorm: v, dik: opschrift.materiaal === "relief" ? 4 : .8 });
+        }
+      }
+      const nu = performance.now();
+      if (val && !rustig.matches && getekend) for (const b of nieuw) {
+        const beeld = knipUit(b);                                // het stuk muur zelf, zoals het er net nog hing
+        if (!beeld) continue;
+        const val = { start: nu + toeval() * 90, draai: (toeval() - .5) * 3.4, opzij: (toeval() - .5) * 90 };
+        brokken.push({ ...b, ...val, beeld });
+        for (let i = 0; i < 5; i++) {                            // en wat gruis
+          const q = b.vorm[Math.floor(toeval() * b.vorm.length)], k = .8 + toeval() * 2.6;
+          brokken.push({ x: b.x + q[0] * .8, y: b.y + q[1] * .8, van: [q[0] * .8, q[1] * .8], vorm: schilfer(k), dik: k * .4, beeld, start: nu + toeval() * 160, draai: (toeval() - .5) * 14, opzij: (toeval() - .5) * 190 });
+        }
+      }
+      muur.schade(schade);
+      vuil = true;
+    }
+
+    // Een rechte lijn wordt een breuklijn: telkens het midden een beetje verschuiven
+    function grillig(a, b, ruw) {
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 1.6) return [a];
+      const s = (toeval() - .5) * ruw, m = [(a[0] + b[0]) / 2 - (b[1] - a[1]) * s, (a[1] + b[1]) / 2 + (b[0] - a[0]) * s];
+      return [...grillig(a, m, ruw), ...grillig(m, b, ruw)];
+    }
+    // Een schilfer verf of pleister met straal k
+    function schilfer(k) {
+      const n = 6 + Math.floor(toeval() * 3), hoeken = Array.from({ length: n }, (_, j) => { const w = (j + toeval() * .6) / n * 6.283, s = k * (.6 + toeval() * .65); return [Math.cos(w) * s * 1.25, Math.sin(w) * s]; });
+      return hoeken.flatMap((h, j) => grillig(h, hoeken[(j + 1) % n], .5));
+    }
+    // Een tegel die in drie stukken breekt
+    function breuk(m) {
+      const h = m / 2, c = [(toeval() - .5) * m * .4, (toeval() - .5) * m * .4], a = (toeval() - .5) * m * .6, b = (toeval() - .5) * m * .6, d = (toeval() - .5) * m * .6;
+      const la = grillig(c, [a, -h], .3), lb = grillig(c, [h, b], .3), ld = grillig(c, [d, h], .3), terug = (l) => l.slice(1).reverse();
+      return [[...la, [a, -h], [h, -h], [h, b], ...terug(lb)], [...lb, [h, b], [h, h], [d, h], ...terug(ld)], [...ld, [d, h], [-h, h], [-h, -h], [a, -h], ...terug(la)]];
+    }
+    // Knip een brok uit het beeld van de muur, vlak voor het valt
+    function knipUit(b) {
+      const v = smal.matches ? venster(hier, breed / hoog) : { x: 0, y: 0, b: 1000 * wijd, h: 1000 }, sx = doekNu.width / v.b, sy = doekNu.height / v.h;
+      const xs = b.vorm.map((q) => q[0]), ys = b.vorm.map((q) => q[1]), x = Math.min(...xs), y = Math.min(...ys), w = Math.max(...xs) - x, h = Math.max(...ys) - y;
+      const px = (b.x + x - v.x) * sx, py = (b.y + y - v.y) * sy;
+      if (px + w * sx < 0 || py + h * sy < 0 || px > doekNu.width || py > doekNu.height) return null;
+      const c = document.createElement("canvas"); c.width = Math.max(1, Math.ceil(w * sx)); c.height = Math.max(1, Math.ceil(h * sy));
+      c.getContext("2d").drawImage(doekNu, -px, -py);
+      return { c, x, y, w, h };
+    }
+
+    // Tikken door jezelf: meteen vertellen aan het andere scherm
+    function tik(x, y) {
+      x = Math.round(x); y = Math.round(y);
+      breek(x, y);
+      tikken.push(x, y); tikken = tikken.slice(-400);
+      zeg();
+    }
+
+    /* ---------- HET VENSTER ---------- */
+
+    // Het stuk muur dat een telefoon met deze verhouding ziet, in muureenheden
+    function venster(plek, vorm) {
+      const h = VENSTER, b = h * vorm, B = 1000 * wijd;
+      const klem = (v, half, max) => (half * 2 > max ? max / 2 : Math.min(max - half, Math.max(half, v)));
+      return { x: klem(plek.x * B, b / 2, B) - b / 2, y: klem(plek.y * 1000, h / 2, 1000) - h / 2, b, h };
+    }
+
+    // Zacht naar het doel schuiven. Geeft true zolang er beweging is.
+    function schuif(plek, naar, sec) {
+      const dx = naar.x - plek.x, dy = naar.y - plek.y;
+      if (Math.abs(dx) + Math.abs(dy) < .0004 || rustig.matches) { const anders = dx || dy; plek.x = naar.x; plek.y = naar.y; return !!anders; }
+      const f = 1 - Math.exp(-sec * 11);
+      plek.x += dx * f; plek.y += dy * f;
+      return true;
+    }
+
+    /* ---------- PRATEN MET HET ANDERE SCHERM ---------- */
+
+    const lijn = verbind((anderen) => {
+      if (minuut < 0) return;
+      // Wat elders afgebroken is, valt hier ook
+      for (const a of anderen) {
+        if (a.minuut !== minuut || !Array.isArray(a.tikken)) continue;
+        for (let i = 0; i + 1 < Math.min(400, a.tikken.length); i += 2) if (isFinite(a.tikken[i]) && isFinite(a.tikken[i + 1])) breek(+a.tikken[i], +a.tikken[i + 1]);
+      }
+      if (smal.matches) {
+        const laptop = anderen.find((a) => a.rol === "laptop");
+        if (!laptop) return;
+        if (laptop.wijd > .5 && laptop.wijd < 5 && Math.abs(laptop.wijd - wijd) > .005) { wijd = laptop.wijd; begin(); return; }
+        // Alleen volgen als de muis echt bewoog sinds de vorige keer
+        if (laptop.minuut === minuut && laptop.beurt !== gehoord.get(laptop.wie)) {
+          if (gehoord.has(laptop.wie) && isFinite(laptop.x) && isFinite(laptop.y)) { doel = { x: +laptop.x, y: +laptop.y }; zeg(); }
+          gehoord.set(laptop.wie, laptop.beurt);
+        }
+      } else {
+        const oud = new Map(telefoons.map((t) => [t.wie, t]));
+        telefoons = anderen.filter((a) => a.rol === "telefoon" && a.vorm > .2 && a.vorm < 4 && isFinite(a.x) && isFinite(a.y)).slice(0, 12).map((a) => {
+          const t = oud.get(a.wie) || { wie: a.wie, plek: { x: +a.x, y: +a.y }, doel: { x: +a.x, y: +a.y } };
+          t.vorm = a.vorm;
+          if (a.minuut === minuut && performance.now() - muistijd > 500) t.doel = { x: +a.x, y: +a.y };
+          return t;
+        });
+        if (telefoons.length !== oud.size) { vuil = true; haal(opschrift.materiaal).then(() => { vuil = true; }); }
+        $("#koppel").hidden = telefoons.length > 0;
+        if (telefoons.length) $("#kaart").hidden = true;
+      }
+    });
+
+    function zeg() {
+      lijn.zeg(smal.matches
+        ? { rol: "telefoon", minuut, x: doel.x, y: doel.y, vorm: breed / hoog, tikken }
+        : { rol: "laptop", minuut, x: doel.x, y: doel.y, wijd, beurt, tikken });
+    }
+
+    // De laptop opent een kamer en toont het adres ervan als code. Pas na een klik, dus vanzelf gaat er niets naar buiten
+    $("#koppel").addEventListener("click", async () => {
+      const kaart = $("#kaart"), uitleg = $("#uitleg");
+      kaart.hidden = !kaart.hidden;
+      if (kaart.hidden || $("#code").firstChild) return;
+      uitleg.textContent = "Even wachten";
+      try {
+        const [adres] = await Promise.all([lijn.maakKamer(), laadScript("03/extern/qrcode.js")]);
+        const code = qrcode(0, "M"); code.addData(adres); code.make();
+        $("#code").innerHTML = code.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
+        uitleg.textContent = "Scan met je telefoon. De twee schermen reageren dan op elkaar.";
+      } catch { uitleg.textContent = "Verbinden lukt nu niet. Probeer het later opnieuw."; }
+    });
+
+    /* ---------- MUIS, VINGER EN BEWEGING ---------- */
+
+    // Schuif het doel op, in muureenheden, en blijf binnen de muur
+    function verschuif(van, dx, dy) {
+      const v = venster(van, breed / hoog), B = 1000 * wijd;
+      const w = venster({ x: (v.x + v.b / 2 + dx) / B, y: (v.y + v.h / 2 + dy) / 1000 }, breed / hoog);
+      doel = { x: (w.x + w.b / 2) / B, y: (w.y + w.h / 2) / 1000 };
+      zeg();
+    }
+
+    let greep = null;
+    const plek = (e) => { const r = vlak.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }; };
+    vlak.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("button")) return;
+      const p = plek(e);
+      if (smal.matches) { greep = { p, van: { ...hier }, ver: false }; vlak.setPointerCapture(e.pointerId); }
+      else if (telefoons.length) { wijs(p); tik(p.x * 1000 * wijd, p.y * 1000); }
+    });
+    vlak.addEventListener("pointermove", (e) => {
+      const p = plek(e);
+      if (!smal.matches) { if (telefoons.length) wijs(p); return; }
+      if (!greep) return;
+      const dx = p.x - greep.p.x, dy = p.y - greep.p.y;
+      if (!greep.ver && Math.hypot(dx * breed, dy * hoog) < 9) return;
+      greep.ver = true;
+      const v = venster(greep.van, breed / hoog);
+      verschuif(greep.van, -dx * v.b, -dy * v.h);
+      Object.assign(hier, doel); vuil = true;
+    });
+    vlak.addEventListener("pointerup", () => {
+      if (greep && !greep.ver) { const v = venster(hier, breed / hoog); tik(v.x + greep.p.x * v.b, v.y + greep.p.y * v.h); }
+      greep = null;
+    });
+    vlak.addEventListener("pointercancel", () => { greep = null; });
+
+    // De muis op de laptop stuurt het venster van elke telefoon
+    function wijs(p) {
+      doel = p; beurt++; muistijd = performance.now();
+      for (const t of telefoons) t.doel = p;
+      zeg();
+    }
+
+    // BEWEEG MET JE GSM: naar welke kant wijst de achterkant van het toestel?
+    let richting = null, laatst = 0;
+    function draai(e) {
+      if (e.alpha === null || e.beta === null || !smal.matches) return;
+      laatst = performance.now();
+      const g = Math.PI / 180, a = e.alpha * g, b = e.beta * g, c = e.gamma * g;
+      const x = -(Math.cos(a) * Math.sin(c) + Math.sin(a) * Math.sin(b) * Math.cos(c));
+      const y = -(Math.sin(a) * Math.sin(c) - Math.cos(a) * Math.sin(b) * Math.cos(c));
+      const z = -Math.cos(b) * Math.cos(c);
+      const nu = { links: Math.atan2(x, y) / g, op: Math.asin(Math.max(-1, Math.min(1, z))) / g, plat: Math.abs(z) > .93 };
+      if (richting && !greep) {
+        let dx = nu.links - richting.links; dx = ((dx + 540) % 360) - 180;
+        if (nu.plat || richting.plat) dx = 0;                       // plat op tafel is links en rechts niet te meten
+        const dy = nu.op - richting.op;
+        // Kleine trillingen van je hand overslaan
+        if (Math.hypot(dx, dy) < .06) return;
+        if (Math.abs(dx) < 25 && Math.abs(dy) < 25) {
+          verschuif(doel, dx * GEVOELIG.x, -dy * GEVOELIG.y);
+          kantel.x = Math.max(-.5, Math.min(.5, kantel.x + dx * .018)); kantel.y = Math.max(-.4, Math.min(.4, kantel.y - dy * .018));
+        }
+      }
+      richting = nu;
+    }
+
+    const knop = $("#beweeg");
+    if ("DeviceOrientationEvent" in window && matchMedia("(pointer: coarse)").matches) knop.hidden = false;
+    knop.addEventListener("click", async () => {
+      try {
+        // iPhone: deze vraag moet meteen op de tik volgen, dus eerst
+        if (DeviceOrientationEvent.requestPermission) await DeviceOrientationEvent.requestPermission();
+      } catch { /* geweigerd: hieronder blijkt vanzelf dat er niets binnenkomt */ }
+      removeEventListener("deviceorientation", draai);
+      addEventListener("deviceorientation", draai);
+      const begon = performance.now();
+      setTimeout(() => {
+        if (laatst >= begon) { knop.hidden = true; return; }
+        knop.textContent = "Bewegen lukt hier niet. Veeg met je vinger.";
+        setTimeout(() => { knop.hidden = true; }, 3500);
+      }, 1300);
+    });
+
+    /* ---------- TEKENEN ---------- */
+
+    const materiaalVan = (m) => OPSCHRIFTEN[m % OPSCHRIFTEN.length].materiaal;
+    const haal = (m) => muur.laad(m).catch((f) => console.warn(f.message));
+
+    function begin() {
+      minuut = klok().minuut;
+      opschrift = OPSCHRIFTEN[minuut % OPSCHRIFTEN.length];
+      $("#wat").textContent = opschrift.laptop;
+      $("#waar").textContent = opschrift.telefoon;
+      doekToen.setAttribute("aria-label", smal.matches ? "Stukken van oude letters op een verweerde muur" : opschrift.laptop);
+      letters = zet(opschrift);
+      if (!smal.matches) tekenToen();
+      maakKaart();
+      schade.width = Math.round(1000 * wijd);
+      penSchade.fillStyle = "#000"; penSchade.setTransform(1, 0, 0, 1, 0, 0); penSchade.fillRect(0, 0, schade.width, 1000);
+      tikken = []; gezien = new Set(); brokken = [];
+      doel = { x: opschrift.kijk[0], y: opschrift.kijk[1] };
+      Object.assign(hier, doel);
+      for (const t of telefoons) { t.doel = { ...doel }; t.plek = { ...doel }; }
+      // Wat er vanzelf afvalt: veel is al lang weg, de rest in de loop van deze minuut, vooral waar je begint te kijken
+      zaad = 77 + (minuut % 100000) * 7919; for (let i = 0; i < 5; i++) toeval();
+      const TEGELS = !!TEGELMAAT[opschrift.materiaal], AF = TEGELS ? 6 : 17, STAP = TEGELS ? 19 : 7.5;      // tegels vallen minder vaak
+      const plekken = Array.from({ length: AF + (TEGELS ? 3 : 9) }, (_, i) => i < AF
+        ? { x: toeval() * 1000 * wijd, y: toeval() * 1000, op: -1 }
+        : { x: opschrift.kijk[0] * 1000 * wijd + (toeval() - .5) * 190, y: opschrift.kijk[1] * 1000 + (toeval() - .5) * 400, op: (i - AF) * STAP + 4 });
+      vanzelf = plekken.filter((p) => { if (p.op > klok().seconde) return true; breek(p.x, p.y, false); return false; });
+      muur.schade(schade);
+      getekend = false; vuil = true;
+      // Eerst de foto's van dit opschrift, daarna die van het volgende
+      if (smal.matches || telefoons.length) haal(opschrift.materiaal).then(() => { vuil = true; haal(materiaalVan(minuut + 1)); });
+      zeg();
+    }
+
+    let vorige = 0, traag = 0;
+    function beeld(nu) {
+      requestAnimationFrame(beeld);
+      if (!breed || !hoog || !muur) return;
+      const duur = nu - vorige, sec = Math.min(.1, duur / 1000); vorige = nu;
+      const k = klok();
+      if (k.minuut !== minuut) begin();
+      const tijd = new Date().toLocaleTimeString("nl-BE", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      if ($("time").textContent !== tijd) $("time").textContent = tijd;
+
+      while (vanzelf.length && vanzelf[0].op <= k.seconde) { const p = vanzelf.shift(); breek(p.x, p.y); }
+      const beweegt = smal.matches ? schuif(hier, doel, sec) : telefoons.map((t) => schuif(t.plek, t.doel, sec)).some(Boolean);
+      const vensters = smal.matches ? [venster(hier, breed / hoog)] : telefoons.map((t) => venster(t.plek, t.vorm));
+
+      if ((vuil || beweegt) && muur.klaar(opschrift.materiaal)) {
+        vuil = false; getekend = true; $("#laden").hidden = true;
+        muur.wis();
+        const W = doekNu.width, H = doekNu.height, o = { kantel, wijd, zaad: minuut % 97, materiaal: opschrift.materiaal };
+        for (const v of vensters) {
+          if (smal.matches) { muur.teken(v, { x: 0, y: 0, b: W, h: H }, o); continue; }
+          const x = Math.round(v.x / (1000 * wijd) * W), y = Math.round(v.y / 1000 * H);
+          muur.teken(v, { x, y, b: Math.round(v.b / (1000 * wijd) * W), h: Math.round(v.h / 1000 * H) }, o);
+        }
+      }
+      // Hapert de telefoon tijdens het bewegen? Dan de muur iets minder fijn berekenen
+      if (beweegt && duur > 34) traag++; else if (beweegt && traag > 0) traag -= .5;
+      if (traag > 12 && fijn > .55) { fijn *= .8; traag = 0; meet(); }
+
+      tekenBrokken(nu, vensters);
+    }
+
+    let leeg = true;
+    function tekenBrokken(nu, vensters) {
+      if (!brokken.length && leeg) return;
+      const v = smal.matches ? vensters[0] : { x: 0, y: 0, b: 1000 * wijd, h: 1000 }, p = penVal;
+      p.setTransform(1, 0, 0, 1, 0, 0); p.clearRect(0, 0, doekVal.width, doekVal.height);
+      const sx = doekVal.width / v.b, sy = doekVal.height / v.h;
+      brokken = brokken.filter((b) => {
+        // Enkel tonen wat uit een venster valt
+        if (b.zicht === undefined) b.zicht = vensters.some((w) => b.x > w.x - 30 && b.x < w.x + w.b + 30 && b.y > w.y - 30 && b.y < w.y + w.h + 30);
+        const t = Math.max(0, nu - b.start) / 1000, y = b.y + 1100 * t * t;
+        if (!b.zicht || y > v.y + v.h + 120) return false;
+        const plaat = (dx, dy) => {
+          p.setTransform(sx, 0, 0, sy, (b.x + b.opzij * t + dx - v.x) * sx, (y + dy - v.y) * sy);
+          p.rotate(b.draai * t); p.scale(1, Math.cos(b.draai * t * 1.5) * .4 + .6);
+          p.beginPath(); b.vorm.forEach((q, i) => p[i ? "lineTo" : "moveTo"](q[0], q[1])); p.closePath();
+        };
+        // Schaduw op de muur: verder weg en zachter naarmate het stuk valt
+        for (let i = 0; i < 3; i++) { plaat(3 + 46 * t + i * 9 * t, 4 + 34 * t + i * 9 * t); p.fillStyle = `rgba(8,6,4,${.16 / (1 + t * 2)})`; p.fill(); }
+        const licht = Math.sin(b.draai * t * 1.5) * .3;
+        plaat(b.dik * .4, b.dik); p.fillStyle = "#5a4a3c"; p.fill();          // de dikte van het stuk
+        plaat(0, 0);
+        p.save(); p.clip(); const f = b.beeld, [vx, vy] = b.van || [0, 0]; p.drawImage(f.c, f.x - vx, f.y - vy, f.w, f.h); p.restore();
+        plaat(0, 0); p.fillStyle = licht > 0 ? `rgba(255,244,225,${licht * .5})` : `rgba(0,0,0,${-licht})`; p.fill();
+        return true;
+      });
+      leeg = !brokken.length;
+    }
+
+    function meet() {
+      doekNu.width = Math.round(breed * pr * fijn); doekNu.height = Math.round(hoog * pr * fijn);
+      vuil = true;
+    }
+
+    new ResizeObserver(() => {
+      pr = Math.min(devicePixelRatio || 1, 2);
+      breed = vlak.clientWidth; hoog = vlak.clientHeight;
+      if (!breed || !hoog || !muur) return;
+      for (const c of [doekToen, doekVal]) { c.width = breed * pr; c.height = hoog * pr; }
+      meet();
+      if (!smal.matches) wijd = breed / hoog;
+      doekToen.hidden = smal.matches;
+      gehoord.clear();
+      begin();
+    }).observe(vlak);
+    requestAnimationFrame(beeld);
+  }
+  </script>
+</body>
+</html>

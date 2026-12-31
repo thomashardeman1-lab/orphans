@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orphans, editie 3: schermen naast elkaar</title>
+  <!-- Enkel om te bekijken: twee keer dezelfde pagina, één keer breed en één keer 390 px. -->
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; }
+    #paar { display: flex; gap: 14px; height: 844px; transform-origin: 0 0; }
+    iframe { border: 0; display: block; flex: none; height: 100%; }
+    .telefoon { width: 390px; }
+    @media (max-width: 699.98px) { #paar { height: 100%; transform: none !important; } .laptop { display: none; } .telefoon { width: 100%; } }
+  </style>
+</head>
+<body>
+  <div id="paar">
+    <iframe class="laptop" title="Laptop: toen"></iframe>
+    <iframe class="telefoon" title="Telefoon: nu"></iframe>
+  </div>
+  <script>
+    const paar = document.querySelector("#paar"), [laptop, telefoon] = document.querySelectorAll("iframe");
+    // De twee schermen vullen samen het hele venster; de laptop blijft altijd breder dan 900 px
+    const pas = () => {
+      const s = Math.min(innerHeight / 844, innerWidth / (390 + 14 + 960));
+      paar.style.transform = `scale(${s})`;
+      laptop.style.width = innerWidth / s - 390 - 14 + "px";
+      paar.style.marginTop = Math.max(0, (innerHeight - 844 * s) / 2) + "px";
+      if (innerWidth < 700) paar.style.marginTop = 0;
+    };
+    addEventListener("resize", pas); pas();
+    for (const f of [laptop, telefoon]) f.src = "03.html?paar" + location.search.replace("?", "&");
+    // Doorgeven wat het ene scherm zegt aan het andere
+    addEventListener("message", (e) => {
+      if (!e.data || !e.data.toenennu) return;
+      if (e.source === laptop.contentWindow) telefoon.contentWindow.postMessage(e.data, "*");
+      if (e.source === telefoon.contentWindow) laptop.contentWindow.postMessage(e.data, "*");
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orphans, editie 2: beeld</title>
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body class="editie editie-02">
+
+  <main><canvas role="img" aria-label="Oude gevels, opgebouwd uit symbolen en stukken van oude letters. De diepte bepaalt welk deel van de letter ergens staat. Scroll om de gevel open te trekken, sleep om de diepte en de symbolen te veranderen. Klik in het midden om naar het opschrift te gaan, links of rechts voor een ander gebouw."></canvas></main>
+
+  <div id="wijzer" aria-hidden="true"></div>
+  <footer>
+    <select id="gebouw" aria-label="Gebouw"></select>
+    <button id="kleur" aria-label="Verander de kleur">opschrift in fluo</button>
+    <button id="bronnen">bronnen</button>
+    <span id="hint" aria-live="polite"></span>
+  </footer>
+
+  <dialog aria-label="Bronnen">
+    <p>De diepte is geschat uit telkens één foto, met het model Depth Anything V2 (Small). Het zijn geen echte 3D-scans. De lucht is weggelaten.</p>
+    <p>De stukken letter komen uit vrije lettertypes naar oude druk- en reclameletters: Ultra, Abril Fatface, Gravitas One, Bevan, Sancreek, Limelight, UnifrakturMaguntia en Rye.</p>
+    <ul></ul><button id="sluit">Sluiten</button>
+  </dialog>
+
+  <script src="02/fotos.js"></script>
+  <script src="02/letterdelen.js"></script>
+  <script src="02/opschriften.js"></script>
+  <script>
+    /* ---------- INSTELLINGEN ---------- */
+    const DRAAI = 0.55;      // hoe ver de gevel wegdraait terwijl je scrolt
+    const MUIS = 0.45;       // hoe ver je met de muis rond de gevel kijkt
+    const SCROLL = 3400;     // hoeveel je scrolt voor één gevel (kleiner = sneller)
+    const REIS = 1.8;        // hoeveel seconden je erover doet om naar een ander gebouw te gaan
+    const SCAN = 7;          // om de hoeveel seconden er een scan door de diepte gaat (de symbolen wisselen dan even)
+    const F = 1.15;          // afstand van de camera tot de gevel (1 = lange kant van de foto)
+    const OPEN = 0.3;        // hier staat de gevel open (0 = plat, 1 = volgende gevel)
+    const DICHT = 0.5;       // hier sta je dicht bij het opschrift
+    const RAND = 0.2;        // zo'n breed deel links en rechts klikt naar een ander gebouw, het midden gaat naar het opschrift
+    const RUST = 3500;       // na hoeveel milliseconden stilte het bijschrift verdwijnt
+    const PLAKKEN = 5;       // in hoeveel lagen de gevel breekt voor hij verandert in de volgende (hoger = dunnere lagen)
+    const KLEINST = 4, GROOTST = 17;   // het kleinste symbool op je scherm in pixels, bij fijn en bij grof. Rustige plekken krijgen er tot 4 keer grotere
+    const VAKJES = 14;       // hoeveel symbolen hoog een letter van het opschrift is (meer = scherpere letter, kleinere symbolen)
+    const RUSTIG = 0.13;     // hoeveel licht mag verschillen binnen een groot symbool (hoger = meer grote symbolen)
+
+    /* De soorten, van dichtbij naar ver. Elke soort heeft vijf symbolen, van weinig naar veel inkt.
+       De DIEPTE kiest de soort, het LICHT in de foto kiest het symbool. Wissel gerust regels om. */
+    const SOORTEN = [
+      ["punt", "ring", "ringpunt", "bol", "gat"],
+      ["schuin", "plus", "arcering", "arceringdik", "schuinwit"],
+      ["letterklein", "letter", "letterarcering", "letterwit", "letterwit"],
+      ["sterlijn", "ster", "bloem", "sterwit", "bloemwit"],
+      ["driehoekklein", "driehoeken", "kubus", "ruit", "driehoekwit"],
+      ["stip", "streep", "strepen", "raster", "rasterwit"],
+    ];
+    /* Dezelfde zes dieptes, maar dan in stukken van letters. De stukken zelf staan in letterdelen.js. */
+    const ANATOMIE = [["oog", "boog"], ["dwars", "diagonaal"], ["heel"], ["staart"], ["schreef"], ["stok"]];
+    const AANDEEL = 0.65;    // hoeveel van de vakjes een stuk letter krijgen (0 = enkel symbolen, 1 = enkel letters)
+    const FLUO = ["#ff1493", "#ff4d00", "#00e03c"];   // het opschrift: roze, oranje, groen. Elk gebouw krijgt de volgende kleur
+    const DIEPTEKLEUREN = ["#e4002b", "#ff7a00", "#111111", "#0057b8", "#00875a", "#8a8f98"];   // voor "Kleur per diepte"
+
+    // Dit verander je door te slepen: op en neer = diepte, opzij = grootte van de symbolen
+    let diepte = 1, grof = 0.3, kleuren = 0;
+    const KLEUREN = ["opschrift in fluo", "zwart-wit", "kleur van de foto", "kleur per diepte"];
+
+    const $ = (id) => document.getElementById(id);
+    const doek = document.querySelector("canvas"), venster = document.querySelector("dialog");
+    const gl = doek.getContext("webgl2", { antialias: false, alpha: false });
+    if (!gl) document.querySelector("main").textContent = "Je browser kan geen 3D tonen (WebGL 2 staat uit).";
+    const stil = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const glad = (a, b, x) => { x = Math.min(1, Math.max(0, (x - a) / (b - a))); return x * x * (3 - 2 * x); };
+    const mod = (a, n) => ((a % n) + n) % n;
+
+    /* ---------- DE SYMBOLEN TEKENEN ----------
+       Alles staat op één groot blad van 16 bij 16 vakjes. Elk symbool vult een vakje van 1 bij 1. */
+    const V = 128, blad = document.createElement("canvas"), NR = {};
+    blad.width = 16 * V; blad.height = 16 * V;
+    const c = blad.getContext("2d");
+    c.fillStyle = "#fff"; c.fillRect(0, 0, blad.width, blad.height);
+    const cirkel = (r, x = .5, y = .5) => { c.beginPath(); c.arc(x, y, r, 0, 7); };
+    const zwart = () => { c.fillStyle = "#000"; c.fillRect(-.1, -.1, 1.2, 1.2); c.fillStyle = c.strokeStyle = "#fff"; };
+    const lijn = (...p) => { c.beginPath(); c.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) c.lineTo(p[i], p[i + 1]); };
+    const vlak = (...p) => { lijn(...p); c.closePath(); c.fill(); };
+    const arceer = (n, dik) => { c.lineWidth = dik; for (let i = -n; i <= n; i++) { lijn(i / n, 1, i / n + 1, 0); c.stroke(); } };
+    const ster = (r) => { c.beginPath(); c.moveTo(.5, .5 - r); for (const [x, y] of [[.5 + r, .5], [.5, .5 + r], [.5 - r, .5], [.5, .5 - r]]) c.quadraticCurveTo(.5, .5, x, y); c.closePath(); };
+    const bloem = () => { for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3; cirkel(.17, .5 + Math.cos(a) * .27, .5 + Math.sin(a) * .27); c.fill(); } };
+    // Een letter uit letterdelen.js: x en y = welk punt van de letter in het midden komt, maat = hoeveel ervan je ziet
+    const pad = {};
+    function glyf(naam, x, y, maat, rand) {
+      const g = LETTERS[naam]; pad[naam] ||= new Path2D(g.d);
+      c.save(); c.scale(1 / maat / 1000, 1 / maat / 1000); c.translate(maat * 500 - x * g.b, maat * 500 - y * 1000);
+      if (rand) { c.lineWidth = rand * 1000; c.lineJoin = "round"; c.stroke(pad[naam]); } else c.fill(pad[naam]);
+      c.restore();
+    }
+    const letter = (l, rand) => glyf("ultra " + l, .5, .5, Math.max(1.12, LETTERS["ultra " + l].b / 1000 * 1.04), rand);
+    const TEKEN = {
+      leeg() {},
+      vol() { zwart(); },
+      punt() { cirkel(.13); c.fill(); },
+      ring() { c.lineWidth = .07; cirkel(.45); c.stroke(); },
+      ringpunt() { c.lineWidth = .07; cirkel(.45); c.stroke(); cirkel(.27); c.fill(); },
+      bol() { cirkel(.49); c.fill(); },
+      gat() { zwart(); cirkel(.3); c.fill(); },
+      schuin() { c.lineWidth = .07; lijn(0, 1, 1, 0); c.stroke(); },
+      plus() { c.lineWidth = .15; lijn(.5, .12, .5, .88); c.stroke(); lijn(.12, .5, .88, .5); c.stroke(); },
+      arcering() { arceer(3, .1); },
+      arceringdik() { arceer(3, .17); },
+      schuinwit() { zwart(); c.lineWidth = .09; lijn(0, 1, 1, 0); c.stroke(); },
+      sterlijn() { c.lineWidth = .06; ster(.46); c.stroke(); },
+      ster() { ster(.5); c.fill(); cirkel(.13); c.fill(); },
+      bloem() { bloem(); },
+      sterwit() { zwart(); ster(.48); c.fill(); },
+      bloemwit() { zwart(); c.save(); c.translate(.5, .5); c.scale(.72, .72); c.translate(-.5, -.5); bloem(); c.restore(); },
+      driehoekklein() { vlak(.5, .25, .72, .75, .28, .75); },
+      driehoeken() { vlak(.25, .04, .46, .96, .04, .96); vlak(.75, .96, .96, .04, .54, .04); },
+      kubus() { vlak(.5, .5, .95, .25, .95, .75, .5, 1); c.lineWidth = .05; lijn(.5, 0, .95, .25, .5, .5, .05, .25, .5, 0); c.stroke(); lijn(.05, .25, .05, .75, .5, 1); c.stroke(); },
+      ruit() { vlak(.5, 0, 1, .5, .5, 1, 0, .5); },
+      driehoekwit() { zwart(); vlak(.5, .14, .88, .86, .12, .86); },
+      stip() { cirkel(.08); c.fill(); },
+      streep() { c.lineWidth = .06; lijn(.5, .06, .5, .94); c.stroke(); cirkel(.1, .5, .5); c.fill(); },
+      strepen() { c.lineWidth = .1; for (const x of [.125, .375, .625, .875]) { lijn(x, 0, x, 1); c.stroke(); } },
+      raster() { for (let i = 0; i < 9; i++) { cirkel(.13, (i % 3 + .5) / 3, (Math.floor(i / 3) + .5) / 3); c.fill(); } },
+      rasterwit() { zwart(); for (let i = 0; i < 4; i++) { cirkel(.12, (i % 2 + .5) / 2, (Math.floor(i / 2) + .5) / 2); c.fill(); } },
+    };
+    let nr = 0;
+    function zet(naam, teken) {
+      c.save(); c.translate(nr % 16 * V, Math.floor(nr / 16) * V); c.beginPath(); c.rect(0, 0, V, V); c.clip(); c.translate(V / 16, V / 16); c.scale(V * .875, V * .875);   // een rand rond elk symbool, anders lopen ze in elkaar over
+      c.fillStyle = c.strokeStyle = "#000"; teken(); c.restore(); NR[naam] = nr++;
+    }
+    for (const n in TEKEN) zet(n, TEKEN[n]);
+    for (const l of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+      zet("letter" + l, () => letter(l));
+      zet("letterwit" + l, () => { zwart(); letter(l); });
+      zet("letterarcering" + l, () => { arceer(4, .07); c.strokeStyle = "#fff"; letter(l, .16); letter(l); });
+    }
+
+    // De stukken van letters. We meten hoeveel zwart elk stuk heeft; omgekeerd (wit op zwart) telt het ook mee
+    const DELEN = {};
+    for (const deel in LETTERDELEN) {
+      DELEN[deel] = [];
+      LETTERDELEN[deel].forEach(([naam, x, y, maat], i) => {
+        zet(deel + i, () => glyf(naam, x, y, maat));
+        const n = nr - 1, px = c.getImageData(n % 16 * V, Math.floor(n / 16) * V, V, V).data;
+        let zw = 0; for (let k = 0; k < px.length; k += 16) zw += 1 - px[k] / 255;
+        zw /= px.length / 16;
+        DELEN[deel].push({ n, inkt: zw }, { n: n + 4 * 256, inkt: 1 - zw });
+      });
+    }
+
+    /* ---------- WELK SYMBOOL WAAR ----------
+       Een tabel: voor elke diepte (6), elke hoeveelheid zwart (8) en elk toeval (16) een symbool.
+       De grafische kaart leest die tabel, zo kan ze elk beeld opnieuw kiezen. */
+    const tabel = new Uint8Array(16 * 48 * 4), LETTER0 = NR.letterA;
+    for (let laag = 0; laag < 6; laag++) for (let k = 0; k < 8; k++) for (let v = 0; v < 16; v++) {
+      const inkt = (k + .5) / 8, plek = ((laag * 8 + k) * 16 + v) * 4, deel = ANATOMIE[laag][v % ANATOMIE[laag].length];
+      let n, stand = 0, soort = 0;                                                // soort: 0 = zoals het is, 1 = gespiegeld per vakje, 2 = visgraat, 3 = letter uit het opschrift
+      if (v < 16 * AANDEEL && deel !== "heel") {
+        const beste = DELEN[deel].slice().sort((a, b) => Math.abs(a.inkt - .08 - .84 * inkt) - Math.abs(b.inkt - .08 - .84 * inkt))[(v >> 1) % 4];
+        n = beste.n % 256; stand = beste.n >= 256 ? 1 : 0; soort = v % 3 ? 1 : 0;
+      } else {
+        const naam = laag === 2 && k < 2 ? ["sterlijn", "schuin", "punt", "plus"][v % 4] : SOORTEN[laag][Math.min(4, Math.floor(inkt * 5))];
+        if (naam.startsWith("letter")) { n = naam === "letterwit" ? 1 : naam === "letterarcering" ? 2 : 0; soort = 3; }
+        else { n = NR[naam]; soort = /arcering|schuin|driehoekklein|driehoekwit/.test(naam) ? 2 : 0; }
+      }
+      tabel.set([n, stand * 255, soort * 60, 255], plek);
+    }
+
+    /* ---------- STAP 1: DE GEVEL IN DE RUIMTE ----------
+       De foto is een vel met een fijn raster. De dieptekaart duwt elk punt naar voor of naar achter.
+       We tekenen nog geen symbolen, enkel vier getallen per plek: zwart, diepte, muur of lucht, letter of niet. */
+    const RX = 240, RY = 180;
+    const RUIMTE = `#version 300 es
+      precision highp float; precision highp sampler2D;
+      const float PLAKKEN = ${PLAKKEN.toFixed(1)};
+      in vec2 plek;
+      uniform sampler2D dataA, dataB;               // per plek: zwart, diepte, muur, rang van de diepte
+      uniform vec4 vlakA, vlakB;                    // midden en grootte van de gevel
+      uniform float diepte, over, lagen, F;
+      uniform vec2 draai, schaalA, schaalB;
+      uniform vec3 blik;                            // dichterbij komen: punt op het scherm (x, y) en hoeveel keer groter
+      out vec2 uv; out float t, laag;
+      void main() {
+        uv = plek;
+        // Naar een ander gebouw: een golf trekt over de gevel en elk punt schuift naar zijn nieuwe plek
+        float golf = 0.5 + 0.25 * sin(plek.x * 7.0 + plek.y * 3.0) + 0.25 * sin(plek.y * 9.0 - plek.x * 4.0);
+        t = smoothstep(0.0, 1.0, clamp(over * 1.8 - golf * 0.8, 0.0, 1.0));
+        float a = textureLod(dataA, plek, 0.0).g;
+        laag = floor(a * PLAKKEN + 0.5);
+        a = mix(a, laag / PLAKKEN, lagen);
+        float z = exp(a * diepte);
+        vec3 p = vec3((plek - vlakA.xy) * vec2(1, -1) * vlakA.zw * z, F * (1.0 - z));
+        vec3 q = vec3((plek - vlakB.xy) * vec2(1, -1) * vlakB.zw, 0.0);
+        p = mix(p, q, t);
+        p.z += sin(t * 3.1416) * 0.35 * sin(golf * 12.0);
+        float cy = cos(draai.x), sy = sin(draai.x), cx = cos(draai.y), sx = sin(draai.y);
+        p = vec3(cy * p.x + sy * p.z, p.y, -sy * p.x + cy * p.z);
+        p = vec3(p.x, cx * p.y - sx * p.z, sx * p.y + cx * p.z);
+        float w = F - p.z;
+        gl_Position = vec4(p.xy * mix(schaalA, schaalB, t) * F, w - 0.16, w);
+        gl_Position.xy = (gl_Position.xy - blik.xy * w) * blik.z;
+      }`;
+    const METING = `#version 300 es
+      precision highp float; precision highp sampler2D;
+      in vec2 uv; in float t, laag;
+      uniform sampler2D dataA, dataB, letterA, letterB, fotoA, fotoB;
+      uniform float lagen;
+      layout(location = 0) out vec4 meting; layout(location = 1) out vec4 kleur;
+      void main() {
+        vec4 d = mix(texture(dataA, uv), texture(dataB, uv), t);
+        if (d.b < 0.5) discard;                                                   // lucht
+        if (lagen > 0.02 && t < 0.02 && abs(laag - floor(laag + 0.5)) > 0.01) discard;   // tussen twee lagen: open
+        float l = mix(texture(letterA, uv).r, texture(letterB, uv).r, step(0.5, t)), rand = max(fwidth(l), 0.02);
+        meting = vec4(d.r, d.a, 1.0, smoothstep(0.5 - rand, 0.5 + rand, l));
+        kleur = vec4(mix(texture(fotoA, uv).rgb, texture(fotoB, uv).rgb, t), 1.0);
+      }`;
+
+    /* ---------- STAP 2: DE SYMBOLEN ----------
+       Het scherm is een vast raster. Elk vakje kijkt hoe donker en hoe diep de gevel daar is en kiest een symbool.
+       Een symbool wordt dus nooit uitgerekt: verandert het beeld, dan komen er symbolen bij of vallen er weg. */
+    const SCHERM = `#version 300 es
+      in vec2 plek; void main() { gl_Position = vec4(plek * 2.0 - 1.0, 0.0, 1.0); }`;
+    const SYMBOLEN = `#version 300 es
+      precision highp float; precision highp int; precision highp sampler2D;
+      uniform sampler2D meting, kleur, blad, tabel;
+      uniform float stapel, hoog, scan, V;          // stapel = hoeveel schermpixels een punt van de meting groot is
+      uniform int kleuren, tekstN, aantal, letter0, eigen[64];
+      uniform vec3 fluo, perDiepte[6];
+      out vec4 uit;
+      const float RUSTIG = ${RUSTIG.toFixed(3)};
+      vec4 cel(ivec2 c, int n) { return texelFetch(meting, c, n); }
+      float toeval(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      // Is dit vakje rustig? Dan mag er een groot symbool in
+      bool rustig(ivec2 c, int n) {
+        vec4 m = cel(c, n);
+        if (m.b < 0.97 || m.a > 0.004) return false;
+        float lo = 1.0, hi = 0.0, zl = 1.0, zh = 0.0;
+        for (int i = 0; i < 4; i++) { vec4 k = cel(c * 2 + ivec2(i & 1, i >> 1), n - 1); lo = min(lo, k.r); hi = max(hi, k.r); zl = min(zl, k.g); zh = max(zh, k.g); }
+        return hi - lo < RUSTIG && zh - zl < 0.12;
+      }
+      float teken(vec2 p, ivec2 c, int n, float inkt, float rang) {
+        int laag = clamp(int(rang * 6.0), 0, 5);
+        if (abs(rang - scan) < 0.05) laag = (laag + 2) % 6;                       // de scan: waar hij passeert, wisselen de symbolen even
+        ivec2 blok = c >> 2;                                                      // per blok van 4 bij 4 vakjes dezelfde keuze
+        int v = int(toeval(vec2(blok) + float(n) * 17.0) * 16.0);
+        vec4 e = texelFetch(tabel, ivec2(v, laag * 8 + clamp(int(inkt * 8.0), 0, 7)), 0) * 255.0;
+        int nr = int(e.r + 0.5), soort = int(e.b / 60.0 + 0.5);
+        float maat = float(1 << n);
+        vec2 g = fract(p / maat);                                                 // plek binnen het vakje
+        g.y = 1.0 - g.y;
+        if (soort == 1) { if ((c.x & 1) == 1) g.x = 1.0 - g.x; if ((c.y & 1) == 1) g.y = 1.0 - g.y; }
+        if (soort == 2 && ((c.x + c.y * (laag == 1 ? 1 : 0)) & 1) == 1) { if (laag == 1) g.x = 1.0 - g.x; else g.y = 1.0 - g.y; }
+        if (soort == 3) nr = letter0 + eigen[((c.x - c.y * 3) % aantal + aantal) % aantal] * 3 + nr;
+        vec2 q = (vec2(nr % 16, nr / 16) + 0.5 + (g - 0.5) * 0.875) / 16.0;
+        float zw = 1.0 - textureLod(blad, q, max(0.0, log2(V * 0.875 / (maat * stapel)))).r;
+        return e.g > 127.0 ? 1.0 - zw : zw;
+      }
+      void main() {
+        vec2 p = gl_FragCoord.xy / stapel;
+        uit = vec4(1.0);
+        int n = 3; ivec2 c = ivec2(p) >> 3;
+        // Het opschrift is gebouwd zoals de rest: vakjes met een symbool. Een vakje hoort bij een letter als er genoeg letter in zit
+        ivec2 lc = ivec2(p) >> tekstN; int ln = tekstN;
+        if (cel(lc, ln).a > 0.4) {
+          if (cel(lc >> 1, ln + 1).a > 0.93) { lc = lc >> 1; ln++; }               // het midden van een dikke streep krijgt een groter symbool
+          vec4 m = cel(lc, ln); float b = max(m.b, 0.01);
+          vec3 k = kleuren == 0 ? fluo : kleuren == 1 ? vec3(0.04) : kleuren == 2 ? texelFetch(kleur, lc, ln).rgb / b * 0.8 : perDiepte[clamp(int(m.g / b * 6.0), 0, 5)];
+          uit.rgb = mix(vec3(1.0), k, teken(p, lc, ln, ln == 2 ? 0.95 : 0.85, m.g / b));
+          return;
+        }
+        for (int k = 5; k > 3; k--) if (rustig(ivec2(p) >> k, k)) { n = k; c = ivec2(p) >> k; break; }
+        vec4 m = cel(c, n);
+        if (m.b < 0.4) return;
+        float inkt = m.r / m.b, rang = m.g / m.b;
+        if (m.a > 0.12) return;                                                   // een smal wit randje rond de letters
+        float zw = teken(p, c, n, inkt, rang);
+        vec3 f = texelFetch(kleur, c, n).rgb / m.b; f = pow(f, vec3(1.25)); f *= min(1.0, 0.42 / max(0.05, dot(f, vec3(0.3, 0.59, 0.11))));
+        vec3 k = kleuren < 2 ? vec3(0.04) : kleuren == 2 ? f : perDiepte[clamp(int(rang * 6.0), 0, 5)];
+        uit.rgb = mix(vec3(1.0), k, zw);
+      }`;
+    function programma(a, b) {
+      const p = gl.createProgram();
+      for (const [soort, tekst] of [[gl.VERTEX_SHADER, a], [gl.FRAGMENT_SHADER, b]]) {
+        const s = gl.createShader(soort);
+        gl.shaderSource(s, tekst); gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+        gl.attachShader(p, s);
+      }
+      gl.bindAttribLocation(p, 0, "plek"); gl.linkProgram(p);
+      const u = {}; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name.replace("[0]", ""); u[n] = gl.getUniformLocation(p, n); }
+      return { p, u };
+    }
+    const ruimte = programma(RUIMTE, METING), symbolen = programma(SCHERM, SYMBOLEN);
+    // Het raster van de gevel, en een rechthoek voor heel het scherm
+    const punten = new Float32Array((RX + 1) * (RY + 1) * 2), hoeken = new Uint32Array(RX * RY * 6);
+    for (let y = 0, i = 0; y <= RY; y++) for (let x = 0; x <= RX; x++) { punten[i++] = x / RX; punten[i++] = y / RY; }
+    for (let y = 0, i = 0; y < RY; y++) for (let x = 0; x < RX; x++) { const a = y * (RX + 1) + x, b = a + RX + 1; hoeken.set([a, a + 1, b, a + 1, b + 1, b], i); i += 6; }
+    function vel(data, index) {
+      const v = gl.createVertexArray(); gl.bindVertexArray(v);
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      if (index) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW); }
+      return v;
+    }
+    const gevelVel = vel(punten, hoeken), schermVel = vel(new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]));
+    function textuur(vul, min = gl.LINEAR, mag = gl.LINEAR) {
+      const x = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, x); vul();
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, min], [gl.TEXTURE_MAG_FILTER, mag], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      return x;
+    }
+    const bladT = textuur(() => { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, blad); gl.generateMipmap(gl.TEXTURE_2D); }, gl.LINEAR_MIPMAP_LINEAR);
+    const tabelT = textuur(() => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 16, 48, 0, gl.RGBA, gl.UNSIGNED_BYTE, tabel), gl.NEAREST, gl.NEAREST);
+    // Het tussenbeeld waarin stap 1 zijn getallen zet. Kleinere kopieën (mipmaps) geven meteen het gemiddelde per vakje
+    let tussen = null;
+    function maakTussen(B, H) {
+      if (tussen && tussen.B === B && tussen.H === H) return;
+      if (tussen) { gl.deleteTexture(tussen.m); gl.deleteTexture(tussen.k); gl.deleteRenderbuffer(tussen.d); gl.deleteFramebuffer(tussen.f); }
+      const leeg = () => gl.texStorage2D(gl.TEXTURE_2D, 7, gl.RGBA8, B, H);
+      const m = textuur(leeg, gl.LINEAR_MIPMAP_NEAREST), k = textuur(leeg, gl.LINEAR_MIPMAP_NEAREST), d = gl.createRenderbuffer(), f = gl.createFramebuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, d); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, B, H);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, m, 0); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, k, 0);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, d);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      tussen = { B, H, m, k, d, f };
+    }
+    gl.disable(gl.DITHER);
+    const rgb = (k) => [1, 3, 5].map((i) => parseInt(k.substr(i, 2), 16) / 255);
+    const bind = (u, waarden) => waarden.forEach(([naam, x], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, x); gl.uniform1i(u[naam], i); });
+
+    /* ---------- VAN FOTO NAAR GETALLEN ---------- */
+    async function beeld(adres) { const img = new Image(); img.src = adres; await img.decode(); return img; }
+    function pixels(img) {
+      const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
+      const x = c.getContext("2d", { willReadFrequently: true }); x.drawImage(img, 0, 0);
+      return x.getImageData(0, 0, c.width, c.height);
+    }
+    const MAP = "../beeld/02/";
+    async function maakGevel(f) {
+      const [foto, diepB, ...maskers] = await Promise.all([MAP + f.naam + ".jpg", MAP + f.naam + "-diepte.png", ...(OPSCHRIFTEN[f.naam] || []).map((o) => o.beeld)].map(beeld));
+      const k = pixels(foto).data, d = pixels(diepB), W = d.width, H = d.height, n = W * H;
+      const licht = new Uint8Array(n), diep = new Float32Array(n), muur = new Uint8Array(n);
+      const vak = new Uint32Array(256); let tel = 0;
+      for (let i = 0; i < n; i++) {
+        const q = i * 4; licht[i] = k[q] * .3 + k[q + 1] * .59 + k[q + 2] * .11;
+        muur[i] = d.data[q + 2] > 192 ? 0 : 1; diep[i] = muur[i] ? (d.data[q] * 256 + d.data[q + 1]) / 16 / 4095 * 3 - 1.5 : NaN;
+        if (muur[i]) { vak[licht[i]]++; tel++; }
+      }
+      // Kleine gaten in de gevel worden dicht, enkel de echte lucht blijft open
+      const gezien = new Uint8Array(n), rijtje = new Int32Array(n);
+      for (let s = 0; s < n; s++) if (!muur[s] && !gezien[s]) {
+        let a = 0, b = 1; rijtje[0] = s; gezien[s] = 1;
+        while (a < b) { const p = rijtje[a++], x = p % W; for (const q of [x ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W]) if (q >= 0 && q < n && !muur[q] && !gezien[q]) { gezien[q] = 1; rijtje[b++] = q; } }
+        if (b < n * .004) for (let i = 0; i < b; i++) muur[rijtje[i]] = 1;
+      }
+      // Waar de diepte ontbreekt, nemen we die van de dichtste buur
+      for (const stap of [1, -1]) for (let y = 0; y < H; y++) for (let i = 0, v = NaN; i < W; i++) { const p = y * W + (stap > 0 ? i : W - 1 - i); if (diep[p] === diep[p]) v = diep[p]; else diep[p] = v; }
+      for (const stap of [1, -1]) for (let x = 0; x < W; x++) for (let i = 0, v = NaN; i < H; i++) { const p = (stap > 0 ? i : H - 1 - i) * W + x; if (diep[p] === diep[p]) v = diep[p]; else diep[p] = v; }
+      // Licht naar zwart: half het echte licht, half de rangorde. Zo gebruikt ook een bleke foto alle symbolen
+      const op = new Float32Array(256); let som = 0, wit = 255, zwart = 0;
+      for (let i = 0; i < 256; i++) { som += vak[i]; op[i] = som / tel; if (op[i] < .04) zwart = i; if (op[i] < .95) wit = i; }
+      const inkt = op.map((r, i) => Math.max(.08, .5 * (1 - Math.min(1, Math.max(0, (i - zwart) / (wit - zwart)))) + .5 * (1 - r)));
+      // Rang van de diepte: elke soort symbool krijgt een even groot deel van de gevel
+      const steek = []; for (let i = 0; i < n; i += 37) if (muur[i]) steek.push(diep[i]); steek.sort((a, b) => a - b);
+      const rang = new Float32Array(1024); for (let i = 0, j = 0; i < 1024; i++) { while (j < steek.length && steek[j] < i / 1023 * 3 - 1.5) j++; rang[i] = Math.min(.999, j / steek.length); }
+      const data = new Float32Array(n * 4);
+      let x0 = W, x1 = 0, y0 = H, y1 = 0;
+      for (let i = 0; i < n; i++) {
+        const z = diep[i] || 0; data[i * 4] = inkt[licht[i]]; data[i * 4 + 1] = z; data[i * 4 + 2] = muur[i]; data[i * 4 + 3] = rang[Math.max(0, Math.min(1023, Math.round((z + 1.5) / 3 * 1023)))];
+        if (muur[i]) { const x = i % W, y = i / W | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      }
+      // Het opschrift: de letters uit opschriften.js op één blad, en de muur vlak errond iets lichter
+      const lang = Math.max(W, H), blad2 = document.createElement("canvas"), g = blad2.getContext("2d"), sch = 2048 / lang;
+      blad2.width = Math.round(W * sch); blad2.height = Math.round(H * sch); g.fillStyle = "#000"; g.fillRect(0, 0, blad2.width, blad2.height); g.globalCompositeOperation = "lighten";
+      const opschrift = (OPSCHRIFTEN[f.naam] || []).map((o, i) => {
+        g.drawImage(maskers[i], o.x * blad2.width, o.y * blad2.height, o.b * blad2.width, o.h * blad2.height);
+        const r = o.letter * H * .35, X0 = o.x * W - r, X1 = (o.x + o.b) * W + r, Y0 = o.y * H - r, Y1 = (o.y + o.h) * H + r, zz = [];
+        for (let y = Math.max(0, Math.round(Y0)); y < Math.min(H, Y1); y++) for (let x = Math.max(0, Math.round(X0)); x < Math.min(W, X1); x++) { const p = y * W + x; if (muur[p]) data[p * 4] = .08 + .14 * (data[p * 4] - .08); if (p % 7 === 0) zz.push(diep[p]); }
+        return { ...o, z: zz.sort((a, b) => a - b)[zz.length >> 1] || 0 };
+      });
+      const T = {
+        data: textuur(() => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, W, H, 0, gl.RGBA, gl.FLOAT, data)),
+        letter: textuur(() => { gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, blad2); gl.generateMipmap(gl.TEXTURE_2D); }, gl.LINEAR_MIPMAP_LINEAR),
+        foto: textuur(() => { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, foto); }),
+      };
+      // Naar welke kant de gevel wegdraait: zo dat het opschrift naar je toe kijkt
+      const groots = opschrift.slice().sort((a, b) => b.b * b.h - a.b * a.h)[0], cx = (x0 + x1) / 2 / W, cy = (y0 + y1) / 2 / H, vlak = [cx, cy, W / lang, H / lang];
+      let helling = 0;
+      if (groots) { const y = Math.min(H - 1, Math.round((groots.y + groots.h / 2) * H)) * W; helling = diep[y + Math.min(W - 1, Math.round((groots.x + groots.b * .9) * W))] - diep[y + Math.round((groots.x + groots.b * .1) * W)]; }
+      const doelwit = groots && { x: (groots.x + groots.b / 2 - cx) * vlak[2], y: (cy - groots.y - groots.h / 2) * vlak[3], z: groots.z, b: groots.b * vlak[2], h: groots.h * vlak[3], letter: groots.letter * vlak[3] };
+      const eigen = [...(f.tekst.normalize("NFD").toUpperCase().replace(/[^A-Z]/g, "") || "A")].slice(0, 64).map((l) => l.charCodeAt(0) - 65);
+      const sp = (p) => steek[Math.floor(p * (steek.length - 1))];
+      return { T, vlak, doelwit, eigen, nr: FOTOS.indexOf(f), b: (x1 - x0) / lang, h: (y1 - y0) / lang, kant: helling > 0 ? -1 : 1, lang: 0.7 + 0.5 * Math.min(1.4, sp(.95) - sp(.05)) };
+    }
+
+    /* ---------- SCROLLEN, KIJKEN, REGELEN ---------- */
+    const rij = FOTOS;
+    let reis = null, stand = 0, doel = stil ? OPEN : 0, vanzelf = !stil, muisX = 0, muisY = 0, kijkX = 0, kijkY = 0, vuil = true;
+    const gevels = new Array(rij.length);
+    function scroll(px) {
+      if (reis?.fase === 1) return; reis = null; vanzelf = false; vuil = true;
+      const g = gevels[mod(Math.floor(doel), rij.length)];
+      doel = Math.max(stand - 1.2, Math.min(stand + 1.2, doel + px / SCROLL / (g ? g.lang : 1)));
+    }
+    doek.addEventListener("wheel", (e) => {
+      e.preventDefault(); bezigNu();
+      if (e.ctrlKey || e.metaKey) { gedaan(); zoom(Math.exp(-e.deltaY * 0.01), e.clientX, e.clientY); return; }   // knijpen op een trackpad = in- en uitzoomen
+      gedaan(); scroll(e.deltaY * (e.deltaMode ? 30 : 1)); }, { passive: false });
+
+    // Het bijschrift tonen zolang er iets beweegt
+    let rustKlok = 0, hintTot = 0;
+    function bezigNu() { document.body.classList.remove("stil"); clearTimeout(rustKlok); rustKlok = setTimeout(() => document.body.classList.add("stil"), RUST); }
+    function zeg(tekst, ms) { $("hint").textContent = tekst; clearTimeout(hintTot); hintTot = setTimeout(() => $("hint").textContent = "", ms); }
+    const TIP = matchMedia("(pointer: coarse)").matches ? "Veeg omhoog, knijp of tik." : "Scroll om verder te gaan, knijp om te zoomen.";
+    let tip = true;
+    $("hint").textContent = TIP;
+    function gedaan() { if (tip) { tip = false; zeg(TIP, 2500); } }
+    addEventListener("pointermove", bezigNu); addEventListener("pointerdown", bezigNu); addEventListener("keydown", bezigNu); bezigNu();
+
+    // In- en uitzoomen rond de plek waar je wijst. De symbolen blijven even groot
+    let zoomD = 1, zoomN = 1, schuif = [0, 0], schuifN = [0, 0];
+    function zoom(k, x, y) {
+      const oud = zoomD; zoomD = Math.max(0.2, Math.min(12, zoomD * k)); vuil = true; if (reis?.fase === 3) reis = null; vanzelf = false;
+      const m = [x / innerWidth * 2 - 1, 1 - y / innerHeight * 2]; schuif = schuif.map((p, i) => m[i] - (m[i] - p) * zoomD / oud);
+      if (Math.abs(zoomD - 1) < 0.03) { zoomD = 1; schuif = [0, 0]; }
+    }
+    function zoomTerug() { zoomD = 1; schuif = [0, 0]; vuil = true; }
+
+    // Slepen
+    function zetGrof(w) { grof = Math.min(1, Math.max(0, w)); toon(); }
+    const soortMaat = () => grof < .2 ? "fijn" : grof < .5 ? "middelgroot" : "grof";
+    function toon() { tip = false; vuil = true; zeg("diepte " + Math.round(diepte * 100) + "%, symbolen " + soortMaat(), 1500); }
+
+    const vingers = new Map(); let greep = null, knijp = 0;
+    // Links en rechts klikken = ander gebouw, in het midden = naar het opschrift en terug
+    const zone = (x) => x < innerWidth * RAND ? -1 : x > innerWidth * (1 - RAND) ? 1 : 0;
+    const dichtbij = () => { const x = reis?.fase === 3 ? reis.naar - Math.floor(reis.naar) : stand - Math.floor(stand); return x > (OPEN + DICHT) / 2 && x < 0.62; };
+    let gesleept = 0;
+    function wijs(e, tekst) {
+      const w = $("wijzer"); if (e.pointerType !== "mouse") return;
+      if (w.textContent !== tekst) w.textContent = tekst;
+      const x = e.clientX + 16 + w.offsetWidth > innerWidth - 8 ? e.clientX - 12 - w.offsetWidth : e.clientX + 16;
+      w.style.transform = `translate(${x}px, ${Math.min(innerHeight - 30, e.clientY + 18)}px)`;
+    }
+    doek.addEventListener("pointerleave", () => $("wijzer").textContent = "");
+    doek.addEventListener("pointerdown", (e) => {
+      if (e.button) return;
+      doek.setPointerCapture(e.pointerId); vingers.set(e.pointerId, [e.clientX, e.clientY]);
+      greep = vingers.size === 1 ? { x: e.clientX, y: e.clientY, vx: e.clientX, vy: e.clientY, diepte, grof, sleept: false } : null;   // een tweede vinger = knijpen, geen klik
+      if (vingers.size === 2) { const [a, b] = [...vingers.values()]; knijp = Math.hypot(a[0] - b[0], a[1] - b[1]); }
+    });
+    doek.addEventListener("pointermove", (e) => {
+      const muis = e.pointerType === "mouse";
+      if (vingers.has(e.pointerId)) vingers.set(e.pointerId, [e.clientX, e.clientY]);
+      if (vingers.size === 2) { const [a, b] = [...vingers.values()], nu = Math.max(1, Math.hypot(a[0] - b[0], a[1] - b[1])); gedaan(); zoom(nu / knijp, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); knijp = nu; return; }
+      if (!greep) {
+        if (muis) { vuil = true; muisX = e.clientX / innerWidth * 2 - 1; muisY = e.clientY / innerHeight * 2 - 1; const z = zone(e.clientX); doek.style.cursor = z ? "pointer" : "grab"; wijs(e, z < 0 ? "← vorige" : z > 0 ? "volgende →" : gesleept < 2 ? "sleep mij, of klik voor " + (dichtbij() ? "heel het gebouw" : "het opschrift") : ""); }
+        return;
+      }
+      const dx = e.clientX - greep.x, dy = e.clientY - greep.y;
+      if (!greep.sleept) { if (Math.hypot(dx, dy) < 7) return; greep.sleept = true; greep.as = Math.abs(dx) > Math.abs(dy); }   // de eerste richting telt
+      if (muis) {
+        doek.style.cursor = "grabbing"; vanzelf = false; if (reis?.fase === 3) reis = null;
+        if (greep.as) zetGrof(greep.grof + dx / innerWidth * 1.6);
+        else {
+          diepte = Math.min(2.5, Math.max(0, greep.diepte - dy / innerHeight * 3)); toon();
+          if (doel - Math.floor(doel) < OPEN - 0.05) doel = Math.floor(doel) + OPEN;      // stond de gevel nog plat? Dan gaat hij open
+        }
+      } else {
+        gedaan(); scroll((greep.vy - e.clientY) * 4);                             // omhoog vegen = scrollen
+        muisX = Math.max(-1.5, Math.min(1.5, muisX + (e.clientX - greep.vx) / 160)); // opzij vegen = draaien
+      }
+      if (greep.sleept) wijs(e, greep.as ? "symbolen: " + soortMaat() : "diepte: " + Math.round(diepte * 100) + "%");
+      greep.vx = e.clientX; greep.vy = e.clientY;
+    });
+    doek.addEventListener("pointerup", (e) => {
+      vingers.delete(e.pointerId); doek.style.cursor = "";
+      if (greep && !greep.sleept) { gedaan(); const z = zone(e.clientX); if (z) stap(z); else if (reis?.fase !== 1) { vanzelf = false; if (zoomD !== 1) zoomTerug(); else ganaar(dichtbij() ? OPEN : DICHT); } }
+      else if (greep) gesleept++;
+      greep = null;
+    });
+    doek.addEventListener("pointercancel", (e) => { vingers.delete(e.pointerId); greep = null; });
+    addEventListener("keydown", (e) => {
+      if (e.target.matches("button, select") || venster.open) return;
+      if (e.key === "ArrowDown" || e.key === " ") scroll(300);
+      if (e.key === "ArrowUp") scroll(-300);
+      if (e.key === "ArrowRight") stap(1);
+      if (e.key === "ArrowLeft") stap(-1);
+      if (e.key === "+" || e.key === "=") { zetGrof(grof + 0.1); }
+      if (e.key === "-") { zetGrof(grof - 0.1); }
+    });
+    $("kleur").onclick = () => { kleuren = (kleuren + 1) % 4; $("kleur").textContent = KLEUREN[kleuren]; vuil = true; };
+    $("bronnen").onclick = () => venster.showModal();
+    $("sluit").onclick = () => venster.close();
+    for (const f of rij) { const li = document.createElement("li"); li.textContent = f.tekst + ", " + f.plaats + ": " + f.bron; venster.querySelector("ul").append(li); }
+
+    /* ---------- NAAR EEN ANDER GEBOUW ----------
+       Fase 1: de symbolen veranderen rechtstreeks in het gekozen gebouw. Fase 2: het nieuwe gebouw trekt open. */
+    rij.forEach((f, i) => $("gebouw").add(new Option(f.tekst + ", " + f.plaats, i)));
+    function ga(i) {
+      vanzelf = false; vuil = true; $("gebouw").value = i;
+      if (reis?.fase === 1) { if (reis.t === 0) reis.i = i; else reis.daarna = i; return; }   // al onderweg: ga daarna verder
+      if (i === mod(Math.floor(stand), rij.length)) { ganaar(OPEN); return; }
+      zoomTerug(); reis = { i, fase: 1, t: 0, x: stand - Math.floor(stand) };
+    }
+    // Fase 3: naar het opschrift toe, of er weer van weg
+    function ganaar(x, wacht = 0) { vuil = true; reis = { i: mod(Math.floor(stand), rij.length), fase: 3, t: 0, wacht, van: stand, naar: Math.floor(stand) + x }; }
+    function stap(n) { ga(mod((reis ? reis.daarna ?? reis.i : mod(Math.floor(stand), rij.length)) + n, rij.length)); }
+    $("gebouw").onchange = (e) => ga(+e.target.value);
+    function reisVerder(dt) {
+      if (!gevels[reis.i]?.T) return;                                          // de foto wordt nog geladen
+      if (reis.wacht > 0) { reis.wacht -= dt; return; }
+      reis.t = Math.min(1, reis.t + (stil ? 1 : dt / (reis.fase === 1 ? REIS : REIS * 0.7)));
+      const g = glad(0, 1, reis.t);
+      if (reis.fase === 3) { stand = doel = reis.van + (reis.naar - reis.van) * g; if (reis.t === 1) reis = null; return; }
+      if (reis.fase === 1) stand = doel = Math.floor(stand) + Math.min(0.9999, reis.x + (1 - reis.x) * g);
+      else stand = doel = reis.i + OPEN * g;
+      if (reis.t < 1) return;
+      if (reis.fase === 1) { stand = doel = reis.i; const d = reis.daarna; reis = { i: reis.i, fase: 2, t: 0 }; if (d !== undefined && d !== reis.i) ga(d); } else if (!stil) ganaar(DICHT, 0.7); else reis = null;
+    }
+
+    /* ---------- HET BEELD ---------- */
+    function maat() { const d = Math.min(2, devicePixelRatio || 1); doek.width = Math.max(1, Math.round(doek.clientWidth * d)); doek.height = Math.max(1, Math.round(doek.clientHeight * d)); vuil = true; }
+    // Zo groot mogelijk op het scherm, in de verhouding van de foto zelf
+    function schaal(g) { const s = Math.min(doek.width / g.b, doek.height / g.h) * 0.9; return [s * 2 / doek.width, s * 2 / doek.height]; }
+    let vorige = 0, naamNu = null, klok = 0;
+    function teken(nu) {
+      requestAnimationFrame(teken);
+      const dt = Math.min(0.05, (nu - vorige) / 1000); vorige = nu;
+      if (vanzelf && !reis) { doel = Math.min(OPEN, doel + dt * 0.12); if (doel === OPEN) { vanzelf = false; ganaar(DICHT, 0.9); } }
+      const r = stil ? 1 : 1 - Math.exp(-dt * 7);
+      if (!stil) klok += dt;
+      const fase = klok % SCAN / 2.6, scant = !stil && fase < 1;                  // de scan duurt 2,6 seconden, van voor naar achter
+      if (Math.abs(doel - stand) + Math.abs(muisX - kijkX) + Math.abs(muisY - kijkY) + Math.abs(zoomD - zoomN) + Math.abs(schuif[0] - schuifN[0]) + Math.abs(schuif[1] - schuifN[1]) < 0.0005 && !vuil && !reis && !scant) return;
+      vuil = !scant && vuil && false;
+      if (reis) reisVerder(dt);
+      zoomN += (zoomD - zoomN) * r; schuifN = schuifN.map((v, i) => v + (schuif[i] - v) * r);
+      const straks = stand + (doel - stand) * r;
+      laadRond(Math.floor(straks));
+      if (gevels[mod(Math.floor(straks), rij.length)]?.T && gevels[mod(Math.floor(straks) + 1, rij.length)]?.T) stand = straks;   // wacht tot de volgende gevel er is
+      kijkX += (muisX - kijkX) * r; kijkY += (muisY - kijkY) * r;
+
+      const n = rij.length, hier = Math.floor(stand), x = stand - hier, i = mod(hier, n), A = gevels[i], j = reis?.fase === 1 && gevels[reis.i]?.T ? reis.i : (i + 1) % n, B = gevels[j];
+      if (!A?.T || !B?.T) { vuil = true; return; }
+      const open = glad(0.03, OPEN, x), dicht = glad(OPEN, DICHT, x) * (1 - glad(0.57, 0.68, x)), over = glad(0, 1, (x - 0.7) / 0.3), ruim = 1 - 0.14 * open;
+      const a = schaal(A), b = schaal(B);
+      const dx = A.kant * DRAAI * glad(0.06, OPEN, x) * (1 - 0.75 * dicht) * (1 - over) + kijkX * MUIS * (1 - 0.4 * dicht), dy = kijkY * MUIS * 0.5 + 0.12 * open * (1 - over) * (1 - dicht);
+      // Dichterbij: waar staat het opschrift nu op het scherm? Daar schuift het beeld naartoe (zelfde berekening als in de vertex shader)
+      let blik = [0, 0, 1];
+      if (A.doelwit && dicht > 0) {
+        const o = A.doelwit, z = Math.exp(o.z * open * diepte), X = o.x * z, Y = o.y * z, Z = F * (1 - z), cy = Math.cos(dx), sy = Math.sin(dx), cx = Math.cos(dy), sx = Math.sin(dy);
+        const p = cy * X + sy * Z, q = -sy * X + cy * Z, w = F - (sx * Y + cx * q), m = F / w, nx = p * a[0] * ruim * m, ny = (cx * Y - sx * q) * a[1] * ruim * m;
+        const k1 = Math.max(1, Math.min(9, 1.45 / (o.b * z * cy * a[0] * ruim * m), 1.1 / (o.h * z * a[1] * ruim * m))), k = Math.pow(k1, dicht), deel = k1 > 1.001 ? (1 - 1 / k) / (1 - 1 / k1) : dicht;
+        blik = [nx * deel, ny * deel, k];
+      }
+      // Zelf ingezoomd? Dat komt er nog bij
+      blik = [blik[0] - schuifN[0] / (blik[2] * zoomN), blik[1] - schuifN[1] / (blik[2] * zoomN), blik[2] * zoomN];
+
+      // Stap 1: de gevel in getallen. Een symbool van het kleinste soort is 8 punten breed, dus grovere symbolen = een kleiner tussenbeeld
+      const dpr = doek.width / Math.max(1, doek.clientWidth), stapel = (KLEINST + (GROOTST - KLEINST) * grof) * (innerWidth < 700 ? 0.8 : 1) * dpr / 8;
+      const TB = Math.ceil(doek.width / stapel / 64) * 64, TH = Math.ceil(doek.height / stapel / 64) * 64;
+      maakTussen(TB, TH);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, tussen.f); gl.viewport(0, 0, Math.round(doek.width / stapel), Math.round(doek.height / stapel));
+      gl.enable(gl.DEPTH_TEST); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      let u = ruimte.u; gl.useProgram(ruimte.p);
+      bind(u, [["dataA", A.T.data], ["dataB", B.T.data], ["letterA", A.T.letter], ["letterB", B.T.letter], ["fotoA", A.T.foto], ["fotoB", B.T.foto]]);
+      gl.uniform4fv(u.vlakA, A.vlak); gl.uniform4fv(u.vlakB, B.vlak); gl.uniform1f(u.F, F);
+      gl.uniform1f(u.diepte, open * diepte); gl.uniform1f(u.over, over); gl.uniform1f(u.lagen, glad(0.6, 0.7, x));   // verder scrollen: de gevel breekt eerst in lagen, daarna wordt hij de volgende
+      gl.uniform2f(u.draai, dx, dy); gl.uniform2f(u.schaalA, a[0] * ruim, a[1] * ruim); gl.uniform2f(u.schaalB, b[0], b[1]); gl.uniform3fv(u.blik, blik);
+      gl.bindVertexArray(gevelVel); gl.drawElements(gl.TRIANGLES, hoeken.length, gl.UNSIGNED_INT, 0);
+
+      // Stap 2: de symbolen op het scherm
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, doek.width, doek.height); gl.disable(gl.DEPTH_TEST);
+      gl.activeTexture(gl.TEXTURE0);
+      for (const x of kleuren === 2 ? [tussen.m, tussen.k] : [tussen.m]) { gl.bindTexture(gl.TEXTURE_2D, x); gl.generateMipmap(gl.TEXTURE_2D); }
+      u = symbolen.u; gl.useProgram(symbolen.p);
+      bind(u, [["meting", tussen.m], ["kleur", tussen.k], ["blad", bladT], ["tabel", tabelT]]);
+      const wie = over > 0.5 ? B : A, fa = rgb(FLUO[A.nr % FLUO.length]), fb = rgb(FLUO[B.nr % FLUO.length]);
+      gl.uniform1f(u.stapel, stapel); gl.uniform1f(u.V, V); gl.uniform1f(u.scan, scant ? -0.1 + 1.2 * fase : 9);
+      // Hoe groot zijn de letters nu op het scherm? Een letter is ongeveer VAKJES vakjes hoog; de symbolen erin worden nooit uitgerekt, wel gesplitst of samengevoegd
+      const letterPx = wie.doelwit ? wie.doelwit.letter * Math.exp(wie.doelwit.z * open * diepte * (1 - over)) * a[1] * ruim * blik[2] * doek.height / 2 / stapel : 0;
+      gl.uniform1i(u.tekstN, Math.max(2, Math.min(5, Math.round(Math.log2(Math.max(1, letterPx / VAKJES))))));
+      gl.uniform1i(u.kleuren, kleuren); gl.uniform1i(u.letter0, LETTER0); gl.uniform1i(u.aantal, wie.eigen.length); gl.uniform1iv(u.eigen, wie.eigen);
+      gl.uniform3fv(u.fluo, over > 0.5 ? fb : fa); gl.uniform3fv(u.perDiepte, DIEPTEKLEUREN.flatMap(rgb));
+      gl.bindVertexArray(schermVel); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      const nu_ = over > 0.5 ? j : i;
+      if (nu_ !== naamNu && (!reis || reis.fase === 3)) { naamNu = nu_; $("gebouw").value = nu_; }
+    }
+    // Alleen de gevels in de buurt blijven in het geheugen
+    let bezig = false;
+    async function laadRond(h) {
+      if (bezig) return; bezig = true;
+      const n = rij.length, dicht = [0, 1, 2, -1].map((d) => mod(h + d, n));
+      if (reis) dicht.unshift(reis.i);                                           // het gekozen gebouw eerst
+      gevels.forEach((g, i) => { if (g && !dicht.includes(i)) { Object.values(g.T).forEach((x) => gl.deleteTexture(x)); gevels[i] = undefined; } });
+      const i = dicht.find((k) => !gevels[k]);
+      if (i !== undefined) { try { gevels[i] = await maakGevel(rij[i]); } catch (e) { console.warn(e); await new Promise((k) => setTimeout(k, 1000)); } vuil = true; }
+      bezig = false;
+    }
+    maat(); new ResizeObserver(maat).observe(doek);
+    requestAnimationFrame(teken);
+  </script>
+</body>
+</html>

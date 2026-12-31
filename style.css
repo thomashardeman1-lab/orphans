@@ -1,0 +1,161 @@
+/*
+  ORPHANS: style.css
+  Eén stylesheet voor de hele site.
+
+  1. Basis          geldt overal
+  2. Overzicht      index.html: de intro en het menu
+  3. Editie 01      het scherm
+  4. Editie 02      het beeld
+  5. Editie 03      twee schermen
+  6. Editie 04      de handeling
+  7. Editie 05      tijd
+
+  Elke pagina heeft een eigen class op <body>. Zo raakt een editie nooit de stijl van een andere.
+*/
+
+
+/* ---------- 1. BASIS ---------- */
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+:root { color-scheme: light; }
+body { margin: 0; background: #fff; color: #111; font: 17px/1.45 Arial, Helvetica, sans-serif; }
+a { color: inherit; }
+
+/* Een editie vult precies één scherm. dvh houdt rekening met de balk van de telefoonbrowser */
+.editie { height: 100vh; height: 100dvh; overflow: hidden; }
+
+
+/* ---------- 2. OVERZICHT ---------- */
+/* Wit, vet zwart, één lettertype. De enige kleuren zijn die van de edities (intro/instellingen.js). */
+
+/* Helvetica Neue staat op elke Mac en iPhone. Inter Tight is de vrije vervanger voor andere toestellen */
+@font-face { font-family: "Inter Tight"; font-weight: 700; src: url(letters/intertight-vet.woff2) format("woff2"); }
+@font-face { font-family: "Inter Tight"; font-weight: 400; src: url(letters/intertight.woff2) format("woff2"); }
+
+.overzicht { color: #000; font: 400 15px/1.45 "Helvetica Neue", "Inter Tight", Arial, sans-serif; }
+.overzicht :focus-visible { outline: 2px solid #000; outline-offset: 4px; }
+
+/* Het menu, in het midden van het scherm. Alle maten volgen de lettergrootte (em) */
+.overzicht main { min-height: 100vh; min-height: 100svh; display: grid; place-items: center; }
+#menu { list-style: none; margin: 0; padding: 0; font-size: clamp(22px, 1.4vw, 28px); font-weight: 700; letter-spacing: -0.03em; line-height: 1.18; }
+#menu a, #menu span { display: flex; align-items: center; gap: .44em; color: inherit; text-decoration: none; }
+#menu b { font-weight: inherit; white-space: nowrap; }
+#menu i { flex: none; width: .84em; height: .84em; border-radius: 50%; transition: transform .2s; }
+#menu a:hover i, #menu a:focus-visible i { transform: scale(1.3); }
+@media (pointer: coarse) { #menu { font-size: 26px; line-height: 1.4; } }
+
+/* De intro wordt op een doek getekend, dat over het menu ligt. Zolang ze speelt, kan je niet scrollen */
+#doek { position: absolute; top: 0; left: 0; width: 100%; display: block; }
+body:not(.speelt) #doek { display: none; }
+.speelt { overflow: hidden; }
+.speelt #menu i { visibility: hidden; }       /* het doek tekent de bolletjes tot de intro klaar is */
+.wacht #doek { cursor: pointer; }
+
+.overzicht button { font: inherit; color: inherit; background: none; border: 0; padding: 12px 0; min-height: 44px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+#begin, #overslaan, #stil { position: fixed; bottom: 12px; font-size: 12px; color: #767676; }
+#begin, #overslaan { right: 20px; }
+#stil { left: 20px; }
+#begin { text-decoration: none; }
+
+.overzicht footer { padding: 32px clamp(16px, 1.8vw, 40px); color: #666; }
+.overzicht footer p { margin: 8px 0 0; max-width: 44rem; }
+.onzichtbaar { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
+
+
+/* ---------- 3. EDITIE 01: HET SCHERM ---------- */
+
+.editie-01 { color-scheme: dark; background: #000; color: #fff; display: flex; flex-direction: column; }
+.editie-01 main { flex: 1; min-height: 0; position: relative; }
+.editie-01 canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+.editie-01 footer { display: flex; justify-content: space-between; gap: 16px; padding: 10px 14px; font-size: 11px; line-height: 1.3; }
+.editie-01 time { font-weight: 700; font-variant-numeric: tabular-nums; }
+
+
+/* ---------- 4. EDITIE 02: HET BEELD ---------- */
+
+.editie-02 canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; user-select: none; -webkit-user-select: none; }
+
+/* Het bijschrift: gewone tekst. De onderstreepte woorden kan je aanklikken. Sta je stil, dan verdwijnt het */
+.editie-02 footer { position: absolute; left: 16px; right: 16px; bottom: 10px; display: flex; flex-wrap: wrap; gap: 0 18px; align-items: baseline; font-size: 12px; line-height: 1.3; transition: opacity 0.8s; pointer-events: none; }
+.editie-02.stil footer:not(:focus-within) { opacity: 0; }
+.editie-02 footer > *:not(:empty) { pointer-events: auto; background: #fff; box-shadow: 0 0 0 5px #fff; }
+.editie-02 footer select, .editie-02 button { font: inherit; color: inherit; border: 0; border-radius: 0; margin: 0; padding: 8px 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; appearance: none; -webkit-appearance: none; }
+.editie-02 #gebouw { field-sizing: content; max-width: min(100%, 420px); text-overflow: ellipsis; font-weight: 700; }
+.editie-02 #hint { margin-left: auto; color: #666; pointer-events: none; }
+
+/* Het woord naast je muis: zegt wat klikken of slepen daar doet */
+.editie-02 #wijzer { position: absolute; left: 0; top: 0; padding: 3px 7px; background: #111; color: #fff; font-size: 12px; line-height: 1.3; white-space: nowrap; pointer-events: none; transition: opacity 0.3s; }
+.editie-02 #wijzer:empty, .editie-02.stil #wijzer { opacity: 0; }
+
+/* De bronnen */
+.editie-02 dialog { color: #111; background: #fff; border: 1px solid #111; max-width: 640px; max-height: 80vh; padding: 20px; font-size: 13px; line-height: 1.45; }
+.editie-02 dialog button { background: none; }
+.editie-02 dialog ul { padding: 0; list-style: none; }
+.editie-02 dialog li { margin: 0 0 8px; }
+
+@media (pointer: coarse) { .editie-02 #wijzer { display: none; } }
+@media (max-width: 700px) {
+  .editie-02 footer select { font-size: 16px; }
+  .editie-02 #hint { flex: 1 0 100%; margin: 0; order: -1; }
+}
+
+
+/* ---------- 5. EDITIE 03: TWEE SCHERMEN ---------- */
+
+.editie-03 { background: #0c0b0a; color: #fff; display: flex; flex-direction: column; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.editie-03 main { flex: 1; min-height: 0; position: relative; overflow: hidden; touch-action: none; cursor: crosshair; }
+.editie-03 canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.editie-03 #laden { position: absolute; left: 14px; top: 14px; margin: 0; font-size: 13px; line-height: 1.3; }
+.editie-03 footer { display: flex; justify-content: space-between; gap: 16px; padding: 8px 14px; font-size: 13px; line-height: 1.3; }
+.editie-03 time { font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* De knop op de telefoon */
+.editie-03 #beweeg { position: absolute; left: 50%; bottom: 22px; translate: -50% 0; min-height: 48px; max-width: calc(100% - 32px); padding: 0 22px; border: 0; background: #fff; color: #000; font: 700 16px/1.25 Arial, Helvetica, sans-serif; cursor: pointer; }
+.editie-03 #beweeg:focus-visible { outline: 3px solid #000; outline-offset: 3px; }
+
+/* De knop op de laptop, en het kaartje met de code om te scannen */
+.editie-03 #koppel { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.editie-03 #kaart { position: fixed; left: 50%; bottom: 44px; translate: -50% 0; width: 232px; padding: 16px; background: #fff; color: #000; font-size: 13px; line-height: 1.35; }
+.editie-03 #kaart svg { display: block; width: 200px; height: 200px; }
+.editie-03 #kaart p { margin: 10px 0 0; }
+
+/* DE OMSLAG: vanaf 900 px lees je "toen", eronder lees je "nu" */
+@media (min-width: 900px)    { .editie-03 .nu   { display: none; } }
+@media (max-width: 899.98px) { .editie-03 .toen { display: none; } }
+
+
+/* ---------- 6. EDITIE 04: DE HANDELING ---------- */
+
+.editie-04 canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.editie-04 canvas.vast { cursor: grabbing; }
+.editie-04 canvas:focus-visible { outline: 4px solid #fff; outline-offset: -4px; }
+.editie-04 p { position: fixed; left: 0; bottom: 0; margin: 0; padding: 8px 12px; background: #000; color: #fff; font-size: 15px; pointer-events: none; }
+
+
+/* ---------- 7. EDITIE 05: TIJD ---------- */
+
+.editie-05 { color-scheme: dark; background: #000; color: #fff; display: flex; flex-direction: column; }
+.editie-05 main { flex: 1; min-height: 0; position: relative; }
+.editie-05 canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: ns-resize; }
+.editie-05 footer { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 4px 18px; padding: 0 16px 6px; background: #000; }
+
+/* De tijdlijn: een streepje per foto, en een dikke streep voor waar je nu bent */
+.editie-05 #lijn { grid-column: 1 / -1; position: relative; height: 12px; margin: 0 -16px; }
+.editie-05 #lijn i { position: absolute; top: 0; width: 2px; height: 7px; background: #8a8a8a; }
+.editie-05 #lijn b { position: absolute; top: 0; width: 4px; height: 12px; margin-left: -1px; background: #fff; }
+.editie-05 #jaar { font-size: 34px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; min-width: 2.35em; }
+.editie-05 #uitleg { font-size: 13px; line-height: 1.35; min-height: 2.7em; display: flex; flex-direction: column; justify-content: center; }
+.editie-05 button { font: 700 13px Arial, Helvetica, sans-serif; color: inherit; background: none; border: 0; padding: 14px 0; cursor: pointer; text-decoration: underline; }
+
+/* De bronnen */
+.editie-05 dialog { color: #fff; background: #111; border: 1px solid #555; max-width: 640px; max-height: 80vh; padding: 20px; font-size: 13px; line-height: 1.45; }
+.editie-05 dialog ul { padding: 0; list-style: none; }
+.editie-05 dialog li { margin: 0 0 10px; overflow-wrap: anywhere; }
+
+@media (max-width: 899.98px) {
+  .editie-05 #jaar { font-size: 26px; }
+  .editie-05 #uitleg { font-size: 12px; min-height: 4.05em; }
+  .editie-05 footer { column-gap: 12px; }
+}

@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orphans, editie 1: scherm</title>
+  <link rel="stylesheet" href="../style.css">
+</head>
+
+<body class="editie editie-01">
+
+  <main><canvas role="img"></canvas></main>
+
+  <footer>
+    <span id="type"></span>
+    <time></time>
+  </footer>
+
+  <!-- Deze drie bestanden pas je aan: de vorm van de grote letter, de drukletters erin, en de kleuren -->
+  <script src="01/lettertypes.js"></script>
+  <script src="01/letterkast.js"></script>
+  <script src="01/kleuren.js"></script>
+  <script>
+    /*
+      HOE HET WERKT
+
+      1. De klok kiest: elke minuut de volgende letter van het alfabet, in het volgende lettertype.
+      2. Die letter wordt onzichtbaar getekend. Dat is het masker: waar komt iets, waar niet.
+      3. Zoals een drukker: eerst de grootste tekens zetten, dan kleinere ertussen,
+         tot de hele vorm vol is. Groot en klein staan zo door elkaar.
+      4. Hier en daar vormen de tekens een woord, een echt oud opschrift. Daartussen liggen
+         losse symbolen: ornamenten, cijfers en letters.
+         Buren krijgen nooit hetzelfde lettertype, en liefst ook een andere soort.
+      5. Elk vakje krijgt een kleur van de gevel, liefst een andere dan zijn buren. Een woord houdt
+         één kleur, zoals een uithangbord. De letter is zwart of wit: wat het meeste contrast geeft.
+      6. De letter leeft: overal klappen vakjes om, zoals op een oud vertrekbord in het station.
+         Welk vakje en wanneer is toeval. Niets verschuift. Hoe dichter bij de volgende minuut, hoe drukker.
+      7. Af en toe verandert een woord in een ander opschrift van even veel letters.
+      8. De muis klapt vakjes om waar je beweegt. Een klik husselt een heel stuk.
+      9. Is de minuut om, dan klapt de oude letter dicht en de nieuwe open, vakje per vakje.
+    */
+
+    // INSTELLINGEN: speel hiermee
+    const ALFABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const HOOGTE  = 84;         // de letter is 84 kleine vakjes hoog. Hoger = kleinere symbolen
+    const WOORD   = 0.45;       // hoe vaak de tekens een woord vormen (0 = nooit, 1 = overal)
+    // Hoe groot, en welk deel van de letter ze samen vullen. 1 vult altijd wat overblijft.
+    const MATEN   = [{ maat: 4, deel: 0.05 }, { maat: 3, deel: 0.17 }, { maat: 2, deel: 0.42 }];
+    const KORREL  = 11;         // hoe groot de vlekken zijn (in kleine vakjes)
+    const LOS     = 0.35;       // hoeveel losse tekens er aan de rand hangen (0 = geen, 1 = overal)
+    const BEREIK  = 10;         // hoe ver de muis voelt (in kleine vakjes)
+    const KRACHT  = 5;          // hoe snel de letters veranderen als je beweegt
+    const KLIK    = 24;         // hoe groot het stuk is dat je met een klik husselt (in kleine vakjes)
+    const KLAP    = 320;        // hoe lang één vakje omklapt (in milliseconden)
+    const RUST    = 14;         // vakjes die per seconde vanzelf omklappen, in het begin van de minuut
+    const DRUK    = 90;         // en op het einde van de minuut
+    const NIEUWWOORD = 1600;    // om de hoeveel milliseconden een woord verandert (ongeveer)
+    const WISSEL  = 1400;       // hoe lang de overgang naar een nieuwe letter duurt (in milliseconden)
+
+    const doek = document.querySelector("canvas"), scherm = doek.getContext("2d");
+    // Twee lagen: de oude letter onder, de huidige erboven
+    const maakLaag = () => { const d = document.createElement("canvas"); return { doek: d, ctx: d.getContext("2d"), schaal: 1, links: 0, boven: 0 }; };
+    let onder = maakLaag(), laag = maakLaag();
+    const stil = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const WOORDEN = [...new Set(OPSCHRIFTEN.flatMap((o) => o.split(" ")))].filter((w) => w.length > 2 && !TE_KLEIN.includes(w));
+    let minuut, letter, type, masker, vakjes = [], klappers = [], vuil = true;
+
+    /* ---------- Stap 1: de klok ---------- */
+    // Zet ?minuut=17 achter het adres om een bepaalde minuut te bekijken
+    const vast = new URLSearchParams(location.search).get("minuut");
+    const dezeMinuut = () => vast !== null ? Math.abs(parseInt(vast) || 0) : Math.floor(Date.now() / 60000);
+
+    function klok() {
+      const nu = new Date();
+      document.querySelector("time").textContent = nu.toLocaleTimeString("nl-BE", { hour: "2-digit", minute: "2-digit" });
+      if (dezeMinuut() === minuut) return;
+      const eerste = minuut === undefined;
+      minuut = dezeMinuut();
+      letter = ALFABET[minuut % ALFABET.length];
+      type = LETTERTYPES[minuut % LETTERTYPES.length];
+      document.getElementById("type").textContent = letter + ". " + type.soort + ", zoals " + type.opschrift;
+      doek.setAttribute("aria-label", "De letter " + letter + ", opgebouwd uit oude drukletters");
+
+      if (eerste || stil) { bouw(); tekenAlles(); return; }
+      // De huidige letter gaat naar de onderste laag en klapt daar dicht. De nieuwe klapt erboven open.
+      const weg = vakjes;
+      [onder, laag] = [laag, onder];
+      bouw();
+      klappers = [];
+      maatLaag();
+      const start = performance.now();
+      for (const v of weg) klappers.push({ v, op: onder, start: start + Math.random() * WISSEL * 0.7, soort: "dicht" });
+      for (const v of vakjes) klappers.push(v.klap = { v, op: laag, start: start + (0.25 + Math.random() * 0.75) * WISSEL, soort: "open" });
+    }
+
+    /* ---------- Toeval ---------- */
+    // Zelfde zaad = zelfde getallen. Zo ziet iedereen in dezelfde minuut dezelfde letter.
+    function toeval(zaad) {
+      return () => { zaad = (zaad * 1664525 + 1013904223) >>> 0; return zaad / 4294967296; };
+    }
+    // Toeval met vloeiende overgangen: buren lijken op elkaar
+    function maakRuis(t) {
+      const punten = Array.from({ length: 4096 }, t);
+      const punt = (x, y) => punten[((y & 63) << 6) + (x & 63)];
+      const zacht = (n) => n * n * (3 - 2 * n);
+      return (x, y) => {
+        const x0 = Math.floor(x), y0 = Math.floor(y), a = zacht(x - x0), b = zacht(y - y0);
+        const boven = punt(x0, y0) * (1 - a) + punt(x0 + 1, y0) * a;
+        const onder = punt(x0, y0 + 1) * (1 - a) + punt(x0 + 1, y0 + 1) * a;
+        return boven * (1 - b) + onder * b;
+      };
+    }
+
+    /* ---------- Stap 2: het masker, 4 pixels per klein vakje ---------- */
+    function maakMasker() {
+      const m = document.createElement("canvas"), c = m.getContext("2d", { willReadFrequently: true });
+      const font = "900 200px '" + type.naam + "'";
+      c.font = font;
+      const maat = c.measureText(letter);
+      const w = maat.actualBoundingBoxLeft + maat.actualBoundingBoxRight;
+      const h = maat.actualBoundingBoxAscent + maat.actualBoundingBoxDescent;
+      const breed = Math.max(8, Math.round(HOOGTE * w / h / 4) * 4);
+      m.width = breed * 4; m.height = HOOGTE * 4;
+      c.font = font;
+      c.scale(m.width / w, m.height / h);
+      c.fillText(letter, maat.actualBoundingBoxLeft, maat.actualBoundingBoxAscent);
+      const pixels = c.getImageData(0, 0, m.width, m.height).data;
+
+      // Welk deel van dit vak ligt in de letter? 0 = niets, 1 = helemaal
+      function bedekt(x, y, maat) {
+        let som = 0;
+        for (let py = Math.max(0, y * 4); py < Math.min(m.height, (y + maat) * 4); py++)
+          for (let px = Math.max(0, x * 4); px < Math.min(m.width, (x + maat) * 4); px++)
+            som += pixels[(py * m.width + px) * 4 + 3];
+        return som / 255 / (maat * maat * 16);
+      }
+      return { breed, bedekt };
+    }
+
+    /* ---------- Hoe donker is elke lade? ---------- */
+    // Druk een paar letters af in een klein vakje en tel de inkt: 0 = wit, 1 = zwart
+    function meetLades() {
+      const m = document.createElement("canvas"); m.width = m.height = 40;
+      const c = m.getContext("2d", { willReadFrequently: true });
+      for (const lade of LETTERKAST) {
+        let inkt = 0;
+        const proef = [..."AERSO"];
+        for (const teken of proef) {
+          c.setTransform(1, 0, 0, 1, 0, 0);
+          c.clearRect(0, 0, 40, 40);
+          c.scale(40, 40);
+          druk(c, lade, teken);
+          const p = c.getImageData(0, 0, 40, 40).data;
+          for (let i = 0; i < p.length; i += 4) inkt += p[i + 3] / 255 * (1 - p[i] / 255);
+        }
+        lade.donker = inkt / proef.length / 1600;
+      }
+      LETTERKAST.sort((a, b) => b.donker - a.donker);
+    }
+
+    /* ---------- Stap 3 en 4: zetten zoals een drukker ---------- */
+    let borden = [];   // alle woorden die er nu staan
+    let vol;   // welk vakje ligt op welke plek? Sleutel: x + y * 1000
+    const plek = (x, y) => vol.get(x + y * 1000);
+
+    function bouw() {
+      const t = toeval(minuut * 7919 + 13), ruis = maakRuis(t);
+      const uit = (reeks) => reeks[Math.floor(t() * reeks.length)];
+      masker = maakMasker();
+      vakjes = [];
+      borden = [];
+      vol = new Map();
+
+      // Hoeveel kleine vakjes telt de hele letter?
+      const cellen = [];
+      for (let y = 0; y < HOOGTE; y++)
+        for (let x = 0; x < masker.breed; x++) if (masker.bedekt(x, y, 1) >= 0.5) cellen.push([x, y]);
+      const inLetter = new Set(cellen.map(([x, y]) => x + y * 1000));
+
+      // Is hier plaats voor een vakje van deze maat? Grote vakjes mogen een beetje over de rand
+      function past(x, y, maat) {
+        let binnen = 0;
+        for (let dy = 0; dy < maat; dy++)
+          for (let dx = 0; dx < maat; dx++) {
+            if (plek(x + dx, y + dy)) return false;
+            if (inLetter.has(x + dx + (y + dy) * 1000)) binnen++;
+          }
+        return binnen >= maat * maat * 0.8;
+      }
+      function zet(x, y, maat, teken, ornament, bord) {
+        const licht = Math.max(0, Math.min(1, (ruis((x + maat / 2) / KORREL, (y + maat / 2) / KORREL) - 0.2) / 0.6));
+        const v = { x, y, maat, teken, ornament, bord, licht, beurt: 0, zaad: Math.floor(t() * 1e9) };
+        for (let dy = 0; dy < maat; dy++) for (let dx = 0; dx < maat; dx++) vol.set(x + dx + (y + dy) * 1000, v);
+        vakjes.push(v);
+      }
+
+      // De grote maten: zoek telkens een plek ver van woorden van dezelfde maat
+      const gebruikt = new Map(), los = () => uit(LOSSE_TEKENS);
+      for (const { maat, deel } of MATEN) {
+        const starts = [];
+        let gevuld = 0;
+        for (let poging = 0; gevuld < deel * cellen.length && poging < 900; poging++) {
+          let beste = null;
+          for (let k = 0; k < 14; k++) {
+            const [x, y] = uit(cellen);
+            // Hoeveel letters passen hier naast elkaar?
+            let ruimte = 0;
+            while (ruimte < 12 && past(x + ruimte * maat, y, maat)) ruimte++;
+            if (!ruimte) continue;
+            const ver = Math.min(30, ...starts.map(([a, b]) => Math.hypot((a - x) / 2, b - y)));
+            const score = ver + Math.min(ruimte, 6) * 2;
+            if (!beste || score > beste.score) beste = { x, y, ruimte, score };
+          }
+          if (!beste) continue;
+          const { x, y, ruimte } = beste;
+          // Soms een woord dat helemaal past en nog geen twee keer gebruikt is, anders één los teken
+          const passend = t() > WOORD / 3 ? [] : WOORDEN.filter((w) => w.length <= ruimte && (gebruikt.get(w) || 0) < 2)
+            .sort((a, b) => (gebruikt.get(a) || 0) - (gebruikt.get(b) || 0) || b.length - a.length);
+          let woord = los();
+          if (passend.length) {
+            woord = passend[Math.floor(t() * Math.min(6, passend.length))];
+            gebruikt.set(woord, (gebruikt.get(woord) || 0) + 1);
+          }
+          const bord = woord.length > 1 ? { woord } : null;   // letters van één woord delen hun kleur
+          [...woord].forEach((teken, i) => zet(x + i * maat, y, maat, teken, teken === "*", bord));
+          if (bord) borden.push(bord), bord.letters = vakjes.slice(-woord.length);
+          starts.push([x + woord.length * maat / 2, y]);
+          gevuld += woord.length * maat * maat;
+        }
+      }
+
+      // De rest: kleine tekens, rij per rij. Nu eens een opschrift, dan weer losse symbolen
+      let zin = [];
+      for (const [x, y] of cellen) {
+        if (plek(x, y)) continue;
+        if (!zin.length) zin = t() < WOORD ? [...uit(OPSCHRIFTEN).replaceAll(" ", ""), "*"] : Array.from({ length: 14 }, los);
+        const teken = zin.shift();
+        zet(x, y, 1, teken, teken === "*");
+      }
+
+      // Net buiten de letter: soms een los ornament, klein of iets groter
+      for (let y = 0; y < HOOGTE; y++)
+        for (let x = -2; x < masker.breed + 2; x++) {
+          if (inLetter.has(x + y * 1000) || plek(x, y)) continue;
+          if (!(inLetter.has(x - 1 + y * 1000) || inLetter.has(x + 1 + y * 1000)) || t() > LOS) continue;
+          const naarLinks = inLetter.has(x + 1 + y * 1000), maat = t() < 0.3 ? 2 : 1, x2 = naarLinks ? x - maat + 1 : x;
+          let vrij = true;
+          for (let dy = 0; dy < maat; dy++) for (let dx = 0; dx < maat; dx++)
+            if (plek(x2 + dx, y + dy) || inLetter.has(x2 + dx + (y + dy) * 1000)) vrij = false;
+          if (vrij) zet(x2, y, maat, "*", true);
+        }
+
+      // Nu alles ligt: geef elk vakje een lettertype dat bij zijn buren past
+      for (const v of vakjes) v.buren = zoekBuren(v);
+      vakjes.sort((a, b) => a.y - b.y || a.x - b.x).forEach(kiesLade);
+    }
+
+    // Alle vakjes die dit vakje raken, en in de rij ook nog die daarnaast
+    function zoekBuren(v) {
+      const buren = new Set();
+      for (let i = -1; i <= v.maat; i++)
+        for (const [x, y] of [[v.x + i, v.y - 1], [v.x + i, v.y + v.maat], [v.x - 1, v.y + i], [v.x + v.maat, v.y + i], [v.x - 2, v.y + i], [v.x + v.maat + 1, v.y + i]]) {
+          const b = plek(x, y);
+          if (b && b !== v) buren.add(b);
+        }
+      return [...buren];
+    }
+
+    /* ---------- Stap 5: welk lettertype? ---------- */
+    // Geef elke lade punten en neem de laagste. Straf voor: hetzelfde lettertype of dezelfde soort
+    // als een buur, en voor een letter die te licht of te donker is voor deze plek.
+    function kiesLade(v) {
+      const t = toeval(v.zaad + v.beurt * 101);
+      // In het begin bepalen de vlekken hoe donker het is. Na de muis beslist het toeval,
+      // per vakje apart: zo ontstaat er geen patroon, hoe lang je ook beweegt.
+      const licht = v.beurt ? t() : v.licht;
+
+      kiesKleur(v, t);
+
+      if (v.ornament) {
+        const bezet = v.buren.map((b) => b.beeld);
+        const keuze = [...ORNAMENTEN].filter((o) => !bezet.includes(o));
+        v.lade = ORNAMENT;
+        v.beeld = keuze[Math.floor(t() * keuze.length)];
+        return;
+      }
+      let beste = Infinity;
+      LETTERKAST.forEach((lade, i) => {
+        let punten = Math.abs(i / (LETTERKAST.length - 1) - licht) * 2.2 + t() * 0.9;
+        for (const b of v.buren) {
+          if (b.lade === lade) punten += 20;
+          else if (b.lade?.groep === lade.groep) punten += 0.8;
+        }
+        if (punten < beste) { beste = punten; v.lade = lade; }
+      });
+      v.beeld = v.teken;
+    }
+
+    /* ---------- Stap 5b: welke kleur? ---------- */
+    // Hoe licht is een kleur voor het oog? 0 = zwart, 1 = wit (de formule van WCAG)
+    function helder(hex) {
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+        .map((c) => c <= 0.04 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+    for (const k of KLEUREN) {
+      const h = helder(k.kleur);
+      k.inkt = 1.05 / (h + 0.05) > (h + 0.05) / 0.05 ? "#fff" : "#000";   // wit of zwart: het grootste contrast wint
+    }
+    const POT = KLEUREN.flatMap((k) => Array(k.aandeel).fill(k));
+
+    // Een kleur die geen enkele buur heeft. Lukt dat niet, dan de kleur die het minst voorkomt
+    function vrijeKleur(letters, t) {
+      const telling = new Map();
+      for (const v of letters) for (const b of v.buren) {
+        if (letters.includes(b)) continue;
+        for (const k of new Set([b.kleur, b.bord?.kleur])) telling.set(k, (telling.get(k) || 0) + 1);
+      }
+      const minst = Math.min(...KLEUREN.map((k) => telling.get(k) || 0));
+      const pot = POT.filter((k) => (telling.get(k) || 0) === minst);
+      return pot[Math.floor(t() * pot.length)];
+    }
+    function kiesKleur(v, t) {
+      if (v.bord?.kleur && !v.eigen) { v.kleur = v.bord.kleur; return; }
+      // Bij een woord tellen de buren van alle letters mee
+      const samen = v.bord && !v.eigen ? vakjes.filter((w) => w.bord === v.bord) : [v];
+      v.kleur = vrijeKleur(samen, t);
+      if (v.bord && !v.eigen) v.bord.kleur = v.kleur;
+    }
+
+    /* ---------- Stap 6: de muis ---------- */
+    let vorige = null;
+    doek.addEventListener("pointermove", (e) => {
+      const r = doek.getBoundingClientRect(), dpr = doek.width / r.width;
+      const x = ((e.clientX - r.left) * dpr - laag.links) / laag.schaal, y = ((e.clientY - r.top) * dpr - laag.boven) / laag.schaal;
+      if (vorige) {
+        // Hoe verder je beweegt, hoe meer er verandert. Een grote sprong wordt in stukjes geknipt.
+        const lengte = Math.hypot(x - vorige.x, y - vorige.y), stukken = Math.ceil(lengte / 4);
+        for (let i = 1; i <= stukken; i++)
+          roer(vorige.x + (x - vorige.x) * i / stukken, vorige.y + (y - vorige.y) * i / stukken, lengte / stukken);
+      }
+      vorige = { x, y };
+    });
+    doek.addEventListener("pointerdown", (e) => {
+      // Een klik husselt een heel stuk. Elk vakje kiest zelf wanneer: geen kring, geen golf
+      const r = doek.getBoundingClientRect(), dpr = doek.width / r.width;
+      const x = ((e.clientX - r.left) * dpr - laag.links) / laag.schaal, y = ((e.clientY - r.top) * dpr - laag.boven) / laag.schaal;
+      for (const v of vakjes) {
+        const afstand = Math.hypot(v.x + v.maat / 2 - x, v.y + v.maat / 2 - y) / KLIK;
+        if (Math.random() < 1.3 * Math.exp(-afstand * afstand * 2)) klapOm(v, Math.random() * 700);
+      }
+      vorige = null;
+    });
+    doek.addEventListener("pointerleave", () => vorige = null);
+
+    function roer(x, y, lengte) {
+      for (const v of vakjes) {
+        const afstand = Math.hypot(v.x + v.maat / 2 - x, v.y + v.maat / 2 - y) / BEREIK;
+        if (afstand > 2) continue;
+        // Dobbelen: hoe dichter bij de muis en hoe meer je beweegt, hoe groter de kans op een nieuwe letter
+        if (Math.random() > lengte / HOOGTE * KRACHT * 2 * Math.exp(-afstand * afstand)) continue;
+        klapOm(v);
+      }
+    }
+
+    /* ---------- Stap 7: omklappen ---------- */
+    // Het vakje klapt dicht, krijgt een nieuwe letter, en klapt weer open
+    function klapOm(v, wacht = 0, nieuw = null) {
+      if (v.klap) return;                     // is al bezig
+      const k = { v, op: laag, start: performance.now() + wacht, soort: "om", nieuw };
+      if (stil) { verander(k); tekenVakje(v); return; }   // wie geen beweging wil, ziet enkel het resultaat
+      v.klap = k;
+      klappers.push(k);
+    }
+    function verander({ v, nieuw }) {
+      v.beurt++;
+      v.zaad = Math.floor(Math.random() * 1e9);
+      v.eigen = !nieuw;                       // hoort dit vakje nog bij de kleur van zijn woord?
+      if (nieuw) v.teken = nieuw;
+      kiesLade(v);
+    }
+
+    // Een woord wordt een ander opschrift van even veel letters, in een nieuwe kleur
+    function nieuwWoord() {
+      const bord = borden[Math.floor(Math.random() * borden.length)];
+      if (!bord || bord.letters.some((v) => v.klap)) return;
+      const erAl = borden.map((b) => b.woord);
+      const keuze = WOORDEN.filter((w) => w.length === bord.woord.length && !erAl.includes(w));
+      if (keuze.length) bord.woord = keuze[Math.floor(Math.random() * keuze.length)];
+      bord.kleur = null;
+      bord.kleur = vrijeKleur(bord.letters, Math.random);
+      bord.letters.forEach((v, i) => klapOm(v, Math.random() * 500, bord.woord[i]));
+    }
+
+    // Elke beeldje: laat het toeval een paar vakjes kiezen
+    let laatst = 0, woordKlok = 0;
+    function leef(nu) {
+      const tijd = Math.min(100, nu - laatst);
+      laatst = nu;
+      if (stil || !vakjes.length) return;
+      const deel = vast !== null ? 0 : (Date.now() % 60000) / 60000;      // hoe ver zit de minuut?
+      let aantal = (RUST + (DRUK - RUST) * deel ** 4) * tijd / 1000;
+      for (; aantal > 0; aantal--) if (Math.random() < aantal) klapOm(vakjes[Math.floor(Math.random() * vakjes.length)]);
+      if (nu > woordKlok) {
+        nieuwWoord();
+        woordKlok = nu + NIEUWWOORD * (0.5 + Math.random());
+      }
+    }
+
+    // Teken alle vakjes die nu omklappen
+    function klap(nu) {
+      if (!klappers.length) return;
+      klappers = klappers.filter((k) => {
+        const p = (nu - k.start) / KLAP * (k.soort === "om" ? 1 : 2);
+        if (p < 0) return true;
+        const klaar = p >= 1;
+        if (k.soort === "dicht") tekenVakje(k.v, Math.max(0, 1 - p), k.op);
+        else if (k.soort === "open") tekenVakje(k.v, Math.min(1, p), k.op);
+        else {
+          if (p >= 0.5 && !k.gedaan) { verander(k); k.gedaan = true; }
+          tekenVakje(k.v, klaar ? 1 : Math.abs(1 - 2 * p), k.op);
+        }
+        if (klaar && k.v.klap === k) k.v.klap = null;
+        return !klaar;
+      });
+    }
+
+    /* ---------- Tekenen ---------- */
+    function maatLaag() {
+      const dpr = window.devicePixelRatio || 1;
+      const b = Math.max(1, Math.round(doek.clientWidth * dpr)), h = Math.max(1, Math.round(doek.clientHeight * dpr));
+      if (doek.width !== b) doek.width = b;
+      if (doek.height !== h) doek.height = h;
+      laag.doek.width = b; laag.doek.height = h;    // maakt de laag ook leeg
+      // Hele pixels per vakje: dan zitten er geen kieren tussen
+      laag.schaal = Math.max(1, Math.floor(Math.min(b * 0.94 / (masker.breed + 4), h * 0.94 / HOOGTE)));
+      laag.links = Math.round((b - masker.breed * laag.schaal) / 2);
+      laag.boven = Math.round((h - HOOGTE * laag.schaal) / 2);
+      vorige = null;
+    }
+    function tekenAlles() {
+      maatLaag();
+      onder.doek.width = onder.doek.height = 1;
+      klappers = [];
+      for (const v of vakjes) { v.klap = null; tekenVakje(v); }
+      vuil = true;
+    }
+
+    // Druk één letter af in een vakje van 1 op 1. Altijd in het midden, zo groot mogelijk.
+    const maten = new Map();
+    function druk(c, lade, teken, kleur) {
+      c.save();
+      if (kleur) { c.fillStyle = kleur.kleur; c.fillRect(0, 0, 1, 1); }
+      c.font = "900 100px '" + lade.naam + "'";
+      const sleutel = lade.naam + teken;
+      let m = maten.get(sleutel);
+      if (!m) maten.set(sleutel, m = c.measureText(teken));
+      const b = m.actualBoundingBoxLeft + m.actualBoundingBoxRight, h = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
+      const s = Math.min(0.8 / h, 0.84 / b);   // een randje kleur rond elke letter
+      c.translate(0.5 - (b / 2 - m.actualBoundingBoxLeft) * s, 0.5 + (h / 2 - m.actualBoundingBoxDescent) * s);
+      c.scale(s, s);
+      c.fillStyle = kleur ? kleur.inkt : "#000";
+      c.fillText(teken, 0, 0);
+      if (lade.tegels) {
+        // Tegelletter: teken de voegen tussen de blokjes
+        const stap = h / lade.tegels, l = -m.actualBoundingBoxLeft, o = m.actualBoundingBoxDescent;
+        c.fillStyle = kleur ? kleur.kleur : "#fff";
+        for (let y = o; y > o - h - 1; y -= stap) c.fillRect(l - 1, y - stap * 0.07, b + 2, stap * 0.14);
+        for (let x = l; x < l + b + 1; x += stap) c.fillRect(x - stap * 0.07, o - h - 1, stap * 0.14, h + 2);
+      }
+      c.restore();
+    }
+
+    // open = hoe ver het vakje openstaat: 1 = helemaal, 0 = dicht
+    function tekenVakje(v, open = 1, op = laag) {
+      const s = v.maat * op.schaal, ctx = op.ctx;
+      ctx.save();
+      ctx.translate(op.links + v.x * op.schaal, op.boven + v.y * op.schaal);
+      ctx.scale(s, s);
+      ctx.beginPath(); ctx.rect(0, 0, 1, 1); ctx.clip();
+      ctx.clearRect(0, 0, 1, 1);
+      if (open < 1) { ctx.translate(0, (1 - open) / 2); ctx.scale(1, Math.max(0.001, open)); }
+      if (open > 0) druk(ctx, v.lade, v.beeld, v.kleur);
+      ctx.restore();
+      vuil = true;
+    }
+
+    function toon(nu) {
+      leef(nu);
+      klap(nu);
+      if (vuil) {
+        scherm.clearRect(0, 0, doek.width, doek.height);
+        scherm.drawImage(onder.doek, 0, 0);
+        scherm.drawImage(laag.doek, 0, 0);
+        vuil = false;
+      }
+      requestAnimationFrame(toon);
+    }
+
+    /* ---------- Start: eerst de lettertypes laden ---------- */
+    const bestanden = new Map([...LETTERTYPES, ...LETTERKAST, ORNAMENT].map((l) => [l.naam, l.bestand]));
+    Promise.allSettled([...bestanden].map(async ([naam, bestand]) => {
+      const f = new FontFace(naam, "url(../letters/" + bestand + ")", { weight: "100 900" });
+      document.fonts.add(await f.load());
+    })).then(() => {
+      meetLades();
+      klok();
+      setInterval(klok, 250);
+      new ResizeObserver(tekenAlles).observe(doek);
+      requestAnimationFrame(toon);
+    });
+  </script>
+
+</body>
+</html>

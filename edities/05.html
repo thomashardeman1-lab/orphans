@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orphans, editie 5: tijd</title>
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body class="editie editie-05">
+
+  <main><canvas role="img" aria-label="Bakkerijen van 1917 tot 2026. In elke foto hangt een foto van een jongere bakkerij."></canvas></main>
+
+  <footer>
+    <div id="lijn" aria-hidden="true"><b></b></div>
+    <span id="jaar"></span>
+    <span id="uitleg"></span>
+    <button id="bronnen">Bronnen</button>
+  </footer>
+
+  <dialog aria-label="Bronnen"><p>De jaartallen zijn die van het archief of de maker, bij de oudste foto's soms ongeveer. Alle foto's zijn bijgesneden.</p><ul></ul><button id="sluit">Sluiten</button></dialog>
+
+  <script src="05/fotos.js"></script>
+  <script>
+    /*
+      ONDER DE LETTERS
+      De regel: onder de letters van elke bakkerij hangt een jongere bakkerij, waar anders het brood ligt.
+      Hoe meer jaren er tussen twee foto's zitten, hoe langer je moet scrollen.
+      Na de laatste foto begint het opnieuw bij de eerste.
+    */
+    // INSTELLINGEN
+    const MINSTENS = 1;     // zo lang scrol je altijd tussen twee foto's
+    const PER_JAAR = 0.04;  // en zoveel komt er per jaar bij
+    const HOOGSTENS = 2.6;  // maar nooit langer dan dit
+    const TEMPO = 5200;     // hoe snel het vanzelf verder gaat (milliseconden, hoger = trager)
+    const WACHT = 1800;     // na hoeveel milliseconden zonder scrollen het vanzelf verder gaat
+
+    const doek = document.querySelector("canvas"), ctx = doek.getContext("2d");
+    const uitleg = document.getElementById("uitleg"), jaarvak = document.getElementById("jaar"), wijzer = document.querySelector("#lijn b");
+    const stil = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const venster = document.querySelector("dialog");
+    const N = FOTOS.length, VANDAAG = new Date().getFullYear(), BEGIN = FOTOS[0].jaar, EINDE = FOTOS[N - 1].jaar;
+    const rest = (k) => ((k % N) + N) % N;
+    const foto = (k) => FOTOS[rest(k)];
+
+    // Streepjes op de tijdlijn en de lijst met bronnen
+    for (const f of FOTOS) {
+      const li = document.createElement("li"), a = document.createElement("a");
+      a.href = f.link; a.target = "_blank"; a.rel = "noopener"; a.textContent = f.jaar; li.append(a, ", " + f.wie + ", " + f.bron);
+      venster.querySelector("ul").append(li);
+      const streep = document.createElement("i");
+      streep.style.left = plaats(f.jaar);
+      wijzer.before(streep);
+    }
+    function plaats(jaar) { return 100 * (jaar - BEGIN) / (VANDAAG - BEGIN + 1) + "%"; }
+    document.getElementById("bronnen").onclick = () => venster.showModal();
+    document.getElementById("sluit").onclick = () => venster.close();
+
+    // Hoeveel jaar zit er tussen foto k en de volgende? Na de laatste tellen we door tot vandaag.
+    const jaren = (k) => (rest(k) === N - 1 ? VANDAAG : foto(k + 1).jaar) - foto(k).jaar;
+    const lengte = (k) => Math.min(HOOGSTENS, MINSTENS + PER_JAAR * jaren(k));
+
+    // Een vlak verschuiven, vergroten en scheef zetten gaat met zes getallen: [a, b, c, d, e, f], zoals in CSS matrix()
+    const maal = (m, n) => [m[0]*n[0]+m[2]*n[1], m[1]*n[0]+m[3]*n[1], m[0]*n[2]+m[2]*n[3], m[1]*n[2]+m[3]*n[3], m[0]*n[4]+m[2]*n[5]+m[4], m[1]*n[4]+m[3]*n[5]+m[5]];
+    function omgekeerd([a, b, c, d, e, f]) { const D = a*d - b*c; return [d/D, -b/D, -c/D, a/D, (c*f - d*e)/D, (b*e - a*f)/D]; }
+    // Een stukje van een beweging: t = 0 is niets, t = 1 is de hele beweging, daartussen even snel zoomen
+    function deel(m, t) {
+      const [a, b, c, d, e, f] = m, D = a*d - b*c, half = (a + d) / 2, wortel = half*half - D;
+      let p, q;                                            // resultaat = p + q * m
+      if (wortel < -1e-9) { const r = Math.sqrt(D), h = Math.acos(half / r); q = r**t * Math.sin(t*h) / Math.sin(h) / r; p = r**t * Math.cos(t*h) - q * half; }
+      else { const w = Math.sqrt(Math.max(wortel, 1e-9)), l1 = half + w, l2 = half - w; q = (l1**t - l2**t) / (l1 - l2); p = l1**t - q * l1; }
+      const L = [p + q*a, q*b, q*c, p + q*d];
+      const N = (1-a)*(1-d) - b*c, x = ((1-d)*e + c*f) / N, y = (b*e + (1-a)*f) / N;   // het punt waar je naartoe duikt
+      return [...L, x - L[0]*x - L[2]*y, y - L[1]*x - L[3]*y];
+    }
+
+    // Hoe hangt foto k + 1 in het gat van foto k?
+    function hang(k) {
+      const f = foto(k), n = foto(k + 1), g = f.gat.map((v, i) => v * (i % 2 ? f.h : f.b));
+      const ux = g[2] - g[0], uy = g[3] - g[1], vx = g[4] - g[0], vy = g[5] - g[1], U = Math.hypot(ux, uy), V = Math.hypot(vx, vy);
+      const s = Math.min(U / n.b, V / n.h), ru = (1 - s * n.b / U) / 2, rv = (1 - s * n.h / V) / 2;
+      return [ux/U*s, uy/U*s, vx/V*s, vy/V*s, g[0] + ux*ru + vx*rv, g[1] + uy*ru + vy*rv];
+    }
+    // Foto k mooi in het scherm
+    function pas(k) {
+      const f = foto(k), s = Math.min(doek.width / f.b, doek.height / f.h);
+      return [s, 0, 0, s, (doek.width - f.b*s) / 2, (doek.height - f.h*s) / 2];
+    }
+
+    // plek = hoe ver je bent: 3.5 is halfweg tussen foto 3 en 4. ?plek=3 achter het adres begint daar.
+    let plek = Number(new URLSearchParams(location.search).get("plek")) || 0, doel = plek, laatst = performance.now(), vorig = laatst, inhoud = "";
+    // Scrollen: tussen twee foto's met veel jaren ertussen ga je trager vooruit
+    function schuif(p, n) { return p + n / lengte(Math.floor(n < 0 ? p - 1e-9 : p)); }
+
+    function teken(nu) {
+      const tijd = Math.min(60, nu - vorig); vorig = nu;
+      if (!stil && nu - laatst > WACHT && !venster.open) {
+        const x = doel - Math.floor(doel);
+        doel = schuif(doel, tijd / TEMPO * (0.3 + 1.4 * Math.sin(Math.PI * x)));     // traag bij elke foto, sneller ertussen
+      }
+      plek += (doel - plek) * (1 - 0.88 ** (tijd / 16));
+
+      const k = Math.floor(plek), t = plek - k;
+      const van = pas(k), naar = maal(pas(k + 1), omgekeerd(hang(k)));
+      const zicht = maal(deel(maal(naar, omgekeerd(van)), t), van);
+      const lagen = [[k, zicht]];
+      for (let i = 1, m = zicht; i <= 3; i++) lagen.unshift([k - i, m = maal(m, omgekeerd(hang(k - i)))]);
+      for (let i = 0, m = zicht; i < 6; i++) lagen.push([k + i + 1, m = maal(m, hang(k + i))]);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, doek.width, doek.height);
+      ctx.imageSmoothingQuality = "high";
+      for (const [i, m] of lagen) {
+        if (Math.hypot(m[0], m[1]) * foto(i).b < 2) break;
+        ctx.setTransform(...m);
+        ctx.drawImage(foto(i).img, 0, 0);
+      }
+      schrijf(k, t);
+      requestAnimationFrame(teken);
+    }
+
+    // Het jaartal en de tekst onderaan
+    function schrijf(k, t) {
+      const jaar = Math.round(foto(k).jaar + jaren(k) * Math.min(1, Math.max(0, (t - 0.12) / 0.76)));
+      let toon = jaar, wie = foto(k).wie, tekst = foto(k).tekst;
+      if (t > 0.88) { toon = foto(k + 1).jaar; wie = foto(k + 1).wie; tekst = foto(k + 1).tekst; }
+      else if (t > 0.12 && rest(k) === N - 1) { wie = "Tot hier is het vandaag."; tekst = "Straks opnieuw vanaf " + BEGIN + "."; }
+      else if (t > 0.12) { wie = foto(k).wie; tekst = "De volgende bakkerij is " + jaren(k) + " jaar jonger."; }
+      if (toon + tekst === inhoud) return;
+      inhoud = toon + tekst; jaarvak.textContent = toon; wijzer.style.left = plaats(toon); uitleg.innerHTML = "<b></b><span></span>"; uitleg.firstChild.textContent = wie; uitleg.lastChild.textContent = tekst;
+    }
+
+    // Scrollen, slepen met de vinger of de pijltjes
+    const duw = (n) => { doel = Math.min(plek + 1.2, Math.max(plek - 1.2, schuif(doel, n))); laatst = performance.now(); };
+    doek.addEventListener("wheel", (e) => { e.preventDefault(); duw(e.deltaY * (e.deltaMode ? 0.03 : 0.0012)); }, { passive: false });
+    let y0 = null;
+    doek.addEventListener("pointerdown", (e) => { y0 = e.clientY; doek.setPointerCapture(e.pointerId); });
+    doek.addEventListener("pointermove", (e) => { if (y0 !== null && e.buttons) { duw((y0 - e.clientY) * 0.004); y0 = e.clientY; } });
+    addEventListener("pointerup", () => y0 = null);
+    addEventListener("keydown", (e) => { const n = { ArrowDown: 0.4, " ": 0.8, ArrowUp: -0.4 }[e.key]; if (n && e.target === document.body) { e.preventDefault(); duw(n); } });
+
+    function meetDoek() {
+      const d = Math.min(2, window.devicePixelRatio || 1);
+      doek.width = Math.max(1, Math.round(doek.clientWidth * d)); doek.height = Math.max(1, Math.round(doek.clientHeight * d));
+    }
+    new ResizeObserver(meetDoek).observe(doek);
+
+    // Eerst alle foto's laden, dan pas beginnen
+    Promise.all(FOTOS.map(async (f) => {
+      f.img = new Image(); f.img.src = "../beeld/05/" + f.bestand;
+      await f.img.decode(); f.b = f.img.naturalWidth; f.h = f.img.naturalHeight;
+    })).then(() => { meetDoek(); vorig = laatst = performance.now(); requestAnimationFrame(teken); });
+  </script>
+</body>
+</html>
