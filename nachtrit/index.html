@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orphans, nachtrit</title>
+  <meta name="claude:search" content="Verborgen spelletje van de site Orphans, in de stijl van schietspelletjes uit de jaren 90 maar zonder schieten. Je zit in een rijdende auto in de regen, kruipt met de spatiebalk uit het raam en bekijkt twaalf oude opschriften op gevels in een nachtelijke straat.">
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; }
+    body { font: 400 12px/1.4 "Helvetica Neue", Arial, sans-serif; color: #fff; }
+    #scherm { position: fixed; inset: 0; width: 100%; height: 100%; display: block; image-rendering: pixelated; touch-action: none; cursor: default; }
+    nav { position: fixed; top: 0; right: 0; display: flex; gap: 4px; padding: 0 10px; }
+    button { font: inherit; color: inherit; background: none; border: 0; padding: 0; min-height: 44px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+    nav button { padding: 0 6px; background: linear-gradient(#0a090c, #0a090c) center / 100% 22px no-repeat; }
+    :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+    dialog { width: min(40rem, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; border: 0; padding: 24px; background: #fff; color: #000; font-size: 14px; }
+    dialog h1 { margin: 0 0 12px; font-size: 22px; line-height: 1.18; letter-spacing: -.03em; }
+    dialog ul { margin: 12px 0; padding: 0; list-style: none; }
+    dialog li { margin: 0 0 6px; }
+    dialog p { margin: 0 0 8px; }
+    dialog::backdrop { background: rgb(0 0 0 / .6); }
+    a { color: inherit; }
+  </style>
+</head>
+<body>
+  <canvas id="scherm" role="img" aria-label="Je zit in een rijdende auto en kijkt door het raam naar een straat met oude opschriften."></canvas>
+  <nav>
+    <button id="stil" type="button">Geluid uit</button>
+    <button id="over" type="button">Bronnen</button>
+    <button id="terug" type="button">Terug naar het menu</button>
+  </nav>
+  <p id="melding" aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);margin:0"></p>
+
+  <dialog id="bronnen" aria-labelledby="kop">
+    <h1 id="kop">Bronnen</h1>
+    <p>De gevels zijn foto's uit de Beeldbank Onroerend Erfgoed, <a href="https://creativecommons.org/licenses/by/4.0/deed.nl" target="_blank" rel="noopener">CC BY 4.0</a>. Ze zijn rechtgetrokken, uitgesneden, bijgewerkt en teruggebracht tot 256 kleuren. Bij Magasin de la Plage is het gelijkvloers erbij getekend.</p>
+    <ul id="lijst"></ul>
+    <p>De straat bestaat niet: de twaalf gevels staan in werkelijkheid op twaalf verschillende plaatsen. De andere huizen, de auto, de lucht en het geluid zijn met code gemaakt.</p>
+    <form method="dialog"><button>Sluiten</button></form>
+  </dialog>
+
+  <script src="texturen.js"></script>
+  <script src="nachtrit.js"></script>
+</body>
+</html>

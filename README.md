@@ -20,6 +20,7 @@ Minor Webdesign, Never Finished, LUCA Gent, 2026-2027. Elke les komt er één ed
 - `intro/instellingen.js`: naam, ondertitel, kleuren en de links van het menu. Een nieuwe editie is hier één regel.
 - `style.css`: de stijl van de hele site, met een stuk per editie.
 - `edities/01.html`, `02.html`, ...: één pagina per editie. De map ernaast (`edities/01/`) bevat de gegevens: lijsten, kleuren, opschriften.
+- `nachtrit/`: een easter egg, los van de edities, met eigen stijl en code. De ingang zit verstopt in het menu.
 - `beeld/`, `letters/`, `geluid/`: foto's, lettertypes en opnames.
 
 Lokaal bekijken: gebruik een lokale server, zoals Live Server in VS Code. Dubbelklikken op een bestand werkt niet voor edities 2 en 3, omdat de browser de foto's dan niet mag inlezen.
@@ -33,6 +34,7 @@ Klik op de laptop op "Verbind je telefoon" en scan de code. De toestellen praten
 - **Intro en editie 2:** foto's van de Beeldbank Onroerend Erfgoed, CC BY 4.0, bewerkt. Maker en nummer staan per foto in `edities/02/fotos.js`, die van de intro onderaan op `index.html`. Diepte geschat met Depth Anything V2 (Small).
 - **Editie 3:** muurtexturen van [Poly Haven](https://polyhaven.com), CC0. De weerspiegeling in de tegels: Beeldbank Onroerend Erfgoed, CC BY 4.0, vervaagd. De opschriften zijn hertekend naar foto's.
 - **Editie 5:** Het Utrechts Archief, Stadsarchief Amsterdam en Wikimedia Commons, bijgesneden. Maker, licentie en link staan per foto in `edities/05/fotos.js`. De foto uit 2021 (Jean Housen) valt onder CC BY-SA 4.0, ook in deze versie.
+- **Nachtrit:** twaalf gevels van de Beeldbank Onroerend Erfgoed, CC BY 4.0, rechtgetrokken, bijgewerkt en teruggebracht tot 256 kleuren. Maker en nummer staan per foto in `nachtrit/nachtrit.js` en onder "Bronnen" in het spel.
 - **Lettertypes:** vrije lettertypes, SIL Open Font License, zie `letters/LICENTIES.txt`.
 - **Code van anderen:** PeerJS en qrcode-generator, allebei MIT, in `edities/03/extern/`.
 

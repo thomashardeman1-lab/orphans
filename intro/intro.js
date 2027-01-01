@@ -395,11 +395,14 @@
   // Eerst het lettertype en de foto's, dan pas beginnen (maar wacht nooit langer dan 2,5 seconden)
   toonWoorden(0);
   const geladen = Promise.allSettled([document.fonts.load('700 20px "Inter Tight"'), ...beelden.map((b) => b.decode())]);
-  const vanEditie = /\/edities\//.test(document.referrer) || performance.getEntriesByType("navigation")[0]?.type === "back_forward";
+  // #menu achter het adres (zo keert de Nachtrit terug) = meteen het menu. Daarna mag het weg, zo speelt de intro weer bij herladen
+  const naarMenu = location.hash === "#menu";
+  if (naarMenu) { history.scrollRestoration = "manual"; history.replaceState(null, "", location.pathname + location.search); }
+  const vanEditie = naarMenu || /\/edities\//.test(document.referrer) || performance.getEntriesByType("navigation")[0]?.type === "back_forward";
   Promise.race([geladen, new Promise((r) => setTimeout(r, 2500))]).then(() => {
     meetKap(); meet();
     if (adres.has("t")) { overslaan.hidden = stilKnop.hidden = beginKnop.hidden = true; const t = +adres.get("t"); t >= EINDE ? toonMenu() : teken(t); }
-    else if (stil || vanEditie) toonMenu();          // wie terugkomt van een editie, krijgt meteen het menu
+    else if (stil || vanEditie) { toonMenu(); if (naarMenu) scrollTo(0, 0); }          // wie terugkomt van een editie, krijgt meteen het menu
     else wacht();
   });
 }
