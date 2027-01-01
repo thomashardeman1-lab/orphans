@@ -26,6 +26,12 @@ a { color: inherit; }
 /* Een editie vult precies één scherm. dvh houdt rekening met de balk van de telefoonbrowser */
 .editie { height: 100vh; height: 100dvh; overflow: hidden; }
 
+/* De terugknop naar het menu: op elke editie dezelfde, in de hoek linksboven */
+.terug { position: fixed; left: 0; top: 0; z-index: 1; padding: 8px 12px; background: #000; color: #fff; font: 13px/1.3 Arial, Helvetica, sans-serif; text-decoration: none; }
+.terug:hover { text-decoration: underline; text-underline-offset: 3px; }
+.terug:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
+@media (pointer: coarse) { .terug { padding: 14px 16px; } }   /* groter voor een vinger */
+
 
 /* ---------- 2. OVERZICHT ---------- */
 /* Wit, vet zwart, één lettertype. De enige kleuren zijn die van de edities (intro/instellingen.js). */
@@ -107,7 +113,7 @@ body:not(.speelt) #doek { display: none; }
 .editie-03 { background: #0c0b0a; color: #fff; display: flex; flex-direction: column; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .editie-03 main { flex: 1; min-height: 0; position: relative; overflow: hidden; touch-action: none; cursor: crosshair; }
 .editie-03 canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.editie-03 #laden { position: absolute; left: 14px; top: 14px; margin: 0; font-size: 13px; line-height: 1.3; }
+.editie-03 #laden { position: absolute; left: 14px; top: 56px; margin: 0; font-size: 13px; line-height: 1.3; }
 .editie-03 footer { display: flex; justify-content: space-between; gap: 16px; padding: 8px 14px; font-size: 13px; line-height: 1.3; }
 .editie-03 time { font-weight: 700; font-variant-numeric: tabular-nums; }
 
