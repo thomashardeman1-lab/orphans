@@ -9,6 +9,9 @@
 
 <body class="editie editie-03">
 
+  <!-- Terug naar het menu. De intro slaat zichzelf over als je van een editie komt (zie intro/intro.js) -->
+  <a class="terug" href="../index.html" aria-label="Terug naar het menu">← Terug</a>
+
   <main>
     <canvas id="toen" role="img"></canvas>   <!-- het frisse opschrift, enkel op de laptop -->
     <canvas id="nu"></canvas>                <!-- de verweerde muur -->
@@ -63,6 +66,7 @@
     const muur = maakMuur(doekNu);
     const smal = matchMedia("(max-width: 899.98px)"), rustig = matchMedia("(prefers-reduced-motion: reduce)");
     const vast = new URLSearchParams(location.search);
+    $(".terug").hidden = vast.has("paar");   // naast elkaar: daar heeft de pagina errond al een terugknop
 
     let breed, hoog, pr = 1, fijn = 1;  // het scherm, en hoe fijn de muur berekend wordt
     let wijd = 1.6;                     // verhouding van de muur: die van de laptop
